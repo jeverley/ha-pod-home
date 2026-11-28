@@ -9,7 +9,7 @@ from homeassistant.const import EntityCategory
 from homeassistant.core import HomeAssistant
 from homeassistant.helpers.entity_platform import AddEntitiesCallback
 
-from .const import CHARGING_STATE_CABLE_CONNECTED, CONNECTION_STATE_ONLINE, DOMAIN
+from .const import CHARGING_STATE_CABLE_CONNECTED, CONNECTION_STATE_OFFLINE, CONNECTION_STATE_ONLINE, DOMAIN
 from .entity import (
     PodHomeEntity,
     PodHomeVehicleEntity,
@@ -56,8 +56,11 @@ class PodHomeConnectivitySensor(PodHomeEntity, BinarySensorEntity):
         charger = self.charger
         if not charger:
             return None
-        # Only Online is confirmed; any other connectionState is unknown.
-        return True if charger.connection_state == CONNECTION_STATE_ONLINE else None
+        if charger.connection_state == CONNECTION_STATE_ONLINE:
+            return True
+        if charger.connection_state == CONNECTION_STATE_OFFLINE:
+            return False
+        return None
 
     @property
     def extra_state_attributes(self) -> dict[str, Any] | None:

@@ -24,13 +24,17 @@ async def test_connectivity_sensor_on_off(hass: HomeAssistant) -> None:
     assert entity.extra_state_attributes == {"last_seen": last_seen}
 
 
-
-async def test_connectivity_sensor_unknown_unless_online(hass: HomeAssistant) -> None:
-    coordinator = make_coordinator(hass, {PPID: make_charger(connection_state=None)})
+async def test_connectivity_sensor_unknown_unless_online_or_offline(
+    hass: HomeAssistant,
+) -> None:
+    coordinator = make_coordinator(hass, {PPID: make_charger(connection_state="Offline")})
     entity = binary_sensor.PodHomeConnectivitySensor(coordinator, PPID)
+    assert entity.is_on is False
+
+    coordinator.data = {PPID: make_charger(connection_state=None)}
     assert entity.is_on is None
 
-    for state in ("Unknown", "Offline", "Reconnecting", "SomethingNew"):
+    for state in ("Unknown", "Reconnecting", "SomethingNew"):
         coordinator.data = {PPID: make_charger(connection_state=state)}
         assert entity.is_on is None
 
