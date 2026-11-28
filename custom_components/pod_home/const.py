@@ -38,11 +38,9 @@ def total_energy_store_key(entry_id: str) -> str:
     return f"{DOMAIN}_{entry_id}_total_energy"
 
 
-# connectivity-status-v2 wire values. Unknown and Reconnecting are unconfirmed.
+# connectivity-status-v2 wire values. Any other connectionState reads as unknown.
 CONNECTION_STATE_ONLINE = "Online"  # confirmed live
 CONNECTION_STATE_OFFLINE = "Offline"  # confirmed live
-CONNECTION_STATE_UNKNOWN = "Unknown"  # unconfirmed
-CONNECTION_STATE_RECONNECTING = "Reconnecting"  # unconfirmed
 
 CHARGING_STATE_AVAILABLE = "Available"  # confirmed live
 CHARGING_STATE_PREPARING = "Preparing"
