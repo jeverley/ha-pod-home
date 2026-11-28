@@ -9,7 +9,12 @@ from homeassistant.const import EntityCategory
 from homeassistant.core import HomeAssistant
 from homeassistant.helpers.entity_platform import AddEntitiesCallback
 
-from .const import CHARGING_STATE_CABLE_CONNECTED, CONNECTION_STATE_OFFLINE, CONNECTION_STATE_ONLINE, DOMAIN
+from .const import (
+    CHARGING_STATE_CABLE_CONNECTED,
+    CONNECTION_STATE_OFFLINE,
+    CONNECTION_STATE_ONLINE,
+    DOMAIN,
+)
 from .entity import (
     PodHomeEntity,
     PodHomeVehicleEntity,
