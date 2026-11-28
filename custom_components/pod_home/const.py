@@ -38,19 +38,20 @@ def total_energy_store_key(entry_id: str) -> str:
     return f"{DOMAIN}_{entry_id}_total_energy"
 
 
-# connectivity-status-v2 wire values. Any other connectionState reads as unknown.
+# connectivity-status-v2 wire values. Any other connectionState reads as unknown. Spellings
+# match the Pod Home app's own enum constants, confirmed from its compiled code.
 CONNECTION_STATE_ONLINE = "Online"  # confirmed live
 CONNECTION_STATE_OFFLINE = "Offline"  # confirmed live
 
 CHARGING_STATE_AVAILABLE = "Available"  # confirmed live
-CHARGING_STATE_PREPARING = "Preparing"
+CHARGING_STATE_PREPARING = "Preparing"  # not in the Pod Home app; matches the installer app's
 CHARGING_STATE_CHARGING = "Charging"  # confirmed live
 CHARGING_STATE_SUSPENDED_EVSE = "SuspendedEVSE"  # confirmed live
-CHARGING_STATE_SUSPENDED_EV = "SuspendedEV"  # unconfirmed - guessed by analogy with the EVSE one
-CHARGING_STATE_FINISHING = "Finishing"
-CHARGING_STATE_RESERVED = "Reserved"
-CHARGING_STATE_UNAVAILABLE = "Unavailable"
-CHARGING_STATE_FAULTED = "Faulted"  # unconfirmed, casing/spelling is a guess
+CHARGING_STATE_SUSPENDED_EV = "SuspendedEV"  # matches the Pod Home app's enum constant
+CHARGING_STATE_FINISHING = "Finishing"  # matches the Pod Home app's enum constant
+CHARGING_STATE_RESERVED = "Reserved"  # matches the Pod Home app's enum constant
+CHARGING_STATE_UNAVAILABLE = "Unavailable"  # matches the Pod Home app's enum constant
+CHARGING_STATE_FAULTED = "Faulted"  # matches the Pod Home app's enum constant
 CHARGING_STATE_UNKNOWN = "Unknown"  # confirmed live (charger offline)
 
 CHARGING_STATE_OPTIONS = [
