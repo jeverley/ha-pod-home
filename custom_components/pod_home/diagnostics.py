@@ -13,12 +13,13 @@ from homeassistant.core import HomeAssistant
 if TYPE_CHECKING:
     from . import PodHomeConfigEntry
 
-# Identifying vehicle fields (name, brand/model, odometer, battery level/capacity, range) and
+# Identifying vehicle fields (id, name, brand/model, odometer, battery level/capacity, range) and
 # firmware.serial_number are redacted so diagnostics stay shareable (e.g. attached to a GitHub
 # issue). The vehicle's other fields - its link to this charger, charging/plug state, Smart
 # Charging targets - aren't personally identifying and stay visible.
 _REDACTED = "**REDACTED**"
 _REDACTED_VEHICLE_FIELDS = (
+    "id",
     "display_name",
     "brand",
     "model",

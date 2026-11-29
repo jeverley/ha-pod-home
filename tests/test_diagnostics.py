@@ -27,9 +27,9 @@ async def test_diagnostics_serializable_and_redacted(hass: HomeAssistant) -> Non
     assert vehicle["battery_level_percent"] == "**REDACTED**"
     assert vehicle["range_km"] == "**REDACTED**"
     assert vehicle["odometer_km"] == "**REDACTED**"
+    assert vehicle["id"] == "**REDACTED**"
     # Not personally identifying - left visible so the charger/vehicle link and Smart Charging
     # state can be read from diagnostics.
-    assert vehicle["id"] == "vehicle-1"
     assert vehicle["is_plugged_in_to_this_charger"] is True
     assert vehicle["is_charging"] is False
     assert vehicle["charge_limit_percent"] == 80
