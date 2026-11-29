@@ -38,23 +38,20 @@ def total_energy_store_key(entry_id: str) -> str:
     return f"{DOMAIN}_{entry_id}_total_energy"
 
 
-# connectivity-status-v2 wire values. No _OPTIONS list; nothing currently validates
-# connectionState against a closed set.
+# connectivity-status-v2 wire values. Any other connectionState reads as unknown.
 CONNECTION_STATE_ONLINE = "Online"  # confirmed live
-CONNECTION_STATE_OFFLINE = "Offline"  # unconfirmed
-CONNECTION_STATE_UNKNOWN = "Unknown"
-CONNECTION_STATE_RECONNECTING = "Reconnecting"
+CONNECTION_STATE_OFFLINE = "Offline"  # confirmed live
 
 CHARGING_STATE_AVAILABLE = "Available"  # confirmed live
-CHARGING_STATE_PREPARING = "Preparing"
+CHARGING_STATE_PREPARING = "Preparing"  # unconfirmed
 CHARGING_STATE_CHARGING = "Charging"  # confirmed live
 CHARGING_STATE_SUSPENDED_EVSE = "SuspendedEVSE"  # confirmed live
-CHARGING_STATE_SUSPENDED_EV = "SuspendedEV"  # unconfirmed - guessed by analogy with the EVSE one
-CHARGING_STATE_FINISHING = "Finishing"
-CHARGING_STATE_RESERVED = "Reserved"
-CHARGING_STATE_UNAVAILABLE = "Unavailable"
-CHARGING_STATE_FAULTED = "Faulted"  # unconfirmed, casing/spelling is a guess
-CHARGING_STATE_UNKNOWN = "Unknown"
+CHARGING_STATE_SUSPENDED_EV = "SuspendedEV"  # unconfirmed
+CHARGING_STATE_FINISHING = "Finishing"  # unconfirmed
+CHARGING_STATE_RESERVED = "Reserved"  # unconfirmed
+CHARGING_STATE_UNAVAILABLE = "Unavailable"  # unconfirmed
+CHARGING_STATE_FAULTED = "Faulted"  # unconfirmed
+CHARGING_STATE_UNKNOWN = "Unknown"  # confirmed live (charger offline)
 
 CHARGING_STATE_OPTIONS = [
     CHARGING_STATE_AVAILABLE,

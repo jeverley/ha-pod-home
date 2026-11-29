@@ -19,7 +19,20 @@ async def test_diagnostics_serializable_and_redacted(hass: HomeAssistant) -> Non
     json_dumps(result)
     charger = result["chargers"][PPID]
     assert charger["timezone"] == "Europe/London"
-    assert charger["vehicle"] == "**REDACTED**"
+    vehicle = charger["vehicle"]
+    assert vehicle["display_name"] == "**REDACTED**"
+    assert vehicle["brand"] == "**REDACTED**"
+    assert vehicle["model"] == "**REDACTED**"
+    assert vehicle["battery_capacity_kwh"] == "**REDACTED**"
+    assert vehicle["battery_level_percent"] == "**REDACTED**"
+    assert vehicle["range_km"] == "**REDACTED**"
+    assert vehicle["odometer_km"] == "**REDACTED**"
+    assert vehicle["id"] == "**REDACTED**"
+    # Not personally identifying - left visible so the charger/vehicle link and Smart Charging
+    # state can be read from diagnostics.
+    assert vehicle["is_plugged_in_to_this_charger"] is True
+    assert vehicle["is_charging"] is False
+    assert vehicle["charge_limit_percent"] == 80
 
 
 async def test_diagnostics_redacts_the_firmware_serial_number(hass: HomeAssistant) -> None:

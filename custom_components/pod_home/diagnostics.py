@@ -13,9 +13,21 @@ from homeassistant.core import HomeAssistant
 if TYPE_CHECKING:
     from . import PodHomeConfigEntry
 
-# vehicle (PII: name, brand/model, odometer, battery level) and firmware.serial_number are
-# redacted so diagnostics stay shareable (e.g. attached to a GitHub issue).
+# Identifying vehicle fields (id, name, brand/model, odometer, battery level/capacity, range) and
+# firmware.serial_number are redacted so diagnostics stay shareable (e.g. attached to a GitHub
+# issue). The vehicle's other fields - its link to this charger, charging/plug state, Smart
+# Charging targets - aren't personally identifying and stay visible.
 _REDACTED = "**REDACTED**"
+_REDACTED_VEHICLE_FIELDS = (
+    "id",
+    "display_name",
+    "brand",
+    "model",
+    "battery_capacity_kwh",
+    "battery_level_percent",
+    "range_km",
+    "odometer_km",
+)
 
 
 async def async_get_config_entry_diagnostics(
@@ -29,7 +41,9 @@ async def async_get_config_entry_diagnostics(
         charger_data = dataclasses.asdict(charger)
         charger_data["timezone"] = str(charger.timezone)
         if charger_data.get("vehicle") is not None:
-            charger_data["vehicle"] = _REDACTED
+            for field in _REDACTED_VEHICLE_FIELDS:
+                if charger_data["vehicle"].get(field) is not None:
+                    charger_data["vehicle"][field] = _REDACTED
         if (charger_data.get("firmware") or {}).get("serial_number") is not None:
             charger_data["firmware"]["serial_number"] = _REDACTED
         chargers[ppid] = charger_data
