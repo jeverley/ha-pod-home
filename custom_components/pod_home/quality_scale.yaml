@@ -4,8 +4,8 @@ rules:
   action-setup: done
   appropriate-polling: done
   brands:
-    status: todo
-    comment: Core keeps brand images in home-assistant/brands; the existing icons already meet its size rules.
+    status: done
+    comment: Icons ship in the integration's brand/ folder.
   common-modules: done
   config-flow: done
   config-flow-test-coverage: done
