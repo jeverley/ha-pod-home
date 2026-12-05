@@ -1162,7 +1162,7 @@ class PodHomeDataUpdateCoordinator(DataUpdateCoordinator[dict[str, PodHomeCharge
             zip(preflight_calls.keys(), await asyncio.gather(*preflight_calls.values()))
         )
         vehicles_raw = preflight_results.get("vehicles")
-        if vehicles_raw:
+        if isinstance(vehicles_raw, list):
             self._vehicle_by_ppid = self._vehicle_per_ppid(vehicles_raw)
 
         return connectivity_by_ppid, any_charging_this_poll
@@ -1492,7 +1492,7 @@ class PodHomeDataUpdateCoordinator(DataUpdateCoordinator[dict[str, PodHomeCharge
                 self._manual_schedules_fetched_at[ppid] = now
 
         delegated_control_raw = results.get("delegated_control")
-        if delegated_control_raw:
+        if isinstance(delegated_control_raw, dict) and delegated_control_raw:
             status_effective_from = _parse_dt(delegated_control_raw.get("statusEffectiveFrom"))
             if status_effective_from:
                 self._status_effective_from_by_ppid[ppid] = status_effective_from
@@ -1565,22 +1565,51 @@ class PodHomeDataUpdateCoordinator(DataUpdateCoordinator[dict[str, PodHomeCharge
                 confirmed.append((confirmed_start, end, summary))
         return confirmed
 
-    def _effective_now(self, ppid: str, now: datetime.datetime) -> datetime.datetime:
+    def _effective_now(
+        self, ppid: str, now: datetime.datetime, session_start: datetime.datetime
+    ) -> datetime.datetime:
         """Caps `now` back to the last confirmed moment charging was actually observed, if the
         charger's most recently known chargingState isn't Charging - so duration stops
         accumulating once charging has genuinely stopped (the vehicle finishing, or the charger
         not yet having caught up with a cancellation), rather than continuing for as long as a
         schedule window or override nominally stays open. Applies uniformly to schedule and
-        override events alike - tracks whether the vehicle is still drawing power. Unknown (the
-        charger offline) is skipped: it isn't an observed stop."""
-        known = [
-            transition
-            for transition in self._charging_state_transitions_by_ppid.get(ppid, [])
-            if transition[1] != CHARGING_STATE_UNKNOWN
+        override events alike - tracks whether the vehicle is still drawing power.
+
+        The stop is the first transition after the last Charging one. When that's Unknown (the
+        charger went offline), it's the outage start: a lower bound on when charging stopped.
+        With no Charging transition recorded, it's the first known state since session_start."""
+        transitions = self._charging_state_transitions_by_ppid.get(ppid, [])
+        charging_indexes = [
+            i for i, (_, state) in enumerate(transitions) if state == CHARGING_STATE_CHARGING
         ]
-        if known and known[-1][1] != CHARGING_STATE_CHARGING:
-            return known[-1][0]
-        return now
+        if not charging_indexes:
+            known = [t for t in transitions if t[1] != CHARGING_STATE_UNKNOWN]
+            in_session = [t for t in known if t[0] >= session_start]
+            if in_session:
+                return in_session[0][0]
+            if known:
+                return known[-1][0]
+            return transitions[-1][0] if transitions else now
+        after = transitions[charging_indexes[-1] + 1:]
+        return after[0][0] if after else now
+
+    def _held_while_offline(
+        self, ppid: str, current_charge: PodHomeCharge, charging_seconds: int
+    ) -> int:
+        """charging_seconds, held at the last poll's duration for the same session while the
+        charger is offline."""
+        transitions = self._charging_state_transitions_by_ppid.get(ppid, [])
+        previous_charger = self.data.get(ppid) if self.data else None
+        previous = previous_charger.current_charge if previous_charger else None
+        if (
+            not transitions
+            or transitions[-1][1] != CHARGING_STATE_UNKNOWN
+            or previous is None
+            or previous.id != current_charge.id
+            or previous.duration is None
+        ):
+            return charging_seconds
+        return max(charging_seconds, previous.duration)
 
     def _resolve_schedule_events(
         self,
@@ -1656,14 +1685,14 @@ class PodHomeDataUpdateCoordinator(DataUpdateCoordinator[dict[str, PodHomeCharge
             override_state.override_events if override_state else [],
             session_start,
         )
-        effective_now = self._effective_now(ppid, now)
+        effective_now = self._effective_now(ppid, now, session_start)
         charging_seconds = current_charging_seconds(
             schedule_events, session_start, effective_now,
             override_events=override_events,
         )
         if charging_seconds is not None:
             self._log_duration_path(ppid, current_charge, "schedule/override")
-            return charging_seconds
+            return self._held_while_offline(ppid, current_charge, charging_seconds)
         snapshot = self._duration_snapshot_by_ppid.get(ppid)
         if snapshot is not None and not self._energy_delivered_since_snapshot(
             ppid, current_charge
@@ -1824,7 +1853,7 @@ class PodHomeDataUpdateCoordinator(DataUpdateCoordinator[dict[str, PodHomeCharge
             self._log_if_changed(
                 f"smart_schedule:{ppid}", windows, "Smart schedule for %s: %s", ppid, windows
             )
-        if preferences_raw:
+        if isinstance(preferences_raw, dict) and preferences_raw:
             self._max_price_by_ppid[ppid] = preferences_raw.get("maxPrice")
         # Only overwrite on a genuine list response (a failed fetch falls back to {} via
         # _safe_call, not a list) - leaves the last known boost end time in place.
@@ -1836,7 +1865,7 @@ class PodHomeDataUpdateCoordinator(DataUpdateCoordinator[dict[str, PodHomeCharge
             )
         # remote_lock_raw is {"offMode": bool | None} - a genuine `null` (this charger model
         # doesn't support Remote Lock) is still a successful fetch.
-        if remote_lock_raw:
+        if isinstance(remote_lock_raw, dict) and remote_lock_raw:
             self._remote_lock_off_mode_by_ppid[ppid] = remote_lock_raw.get("offMode")
             self._remote_lock_fetched_at[ppid] = now
 
@@ -1969,7 +1998,7 @@ class PodHomeDataUpdateCoordinator(DataUpdateCoordinator[dict[str, PodHomeCharge
         source = "live" if shown is current else "finished"
         self._log_if_changed(
             f"charge_shown:{ppid}",
-            (source, shown.id, shown.duration),
+            (source, shown.id, shown.duration is None),
             "Charge sensors for %s show the %s session %s: duration=%s energy=%s",
             ppid, source, shown.id, shown.duration, shown.energy_total,
         )
@@ -2019,7 +2048,7 @@ class PodHomeDataUpdateCoordinator(DataUpdateCoordinator[dict[str, PodHomeCharge
             current is None
             or current.ended_at is not None
             or not current.energy_total
-            or charging_state == CHARGING_STATE_CHARGING
+            or charging_state in (CHARGING_STATE_CHARGING, CHARGING_STATE_UNKNOWN)
             or last_seen_at - restored <= CHECK_IN_GAP_TOLERANCE
         ):
             return

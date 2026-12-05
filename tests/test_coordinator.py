@@ -35,7 +35,7 @@ from podpoint_mobile_api import (
 )
 from custom_components.pod_home.helpers import select_last_charge
 import custom_components.pod_home.sensor as sensor
-from tests._fixtures import PPID, charger_raw, make_charge, make_charger, make_stub_api
+from tests._fixtures import PPID, charger_raw, make_charge, make_charger, make_stub_api, make_vehicle
 
 pytestmark = pytest.mark.asyncio
 
@@ -1102,7 +1102,7 @@ async def test_effective_now_uncapped_when_currently_charging(
     coordinator._charging_state_transitions_by_ppid[PPID] = [
         (now - datetime.timedelta(minutes=5), "Charging"),
     ]
-    assert coordinator._effective_now(PPID, now) == now
+    assert coordinator._effective_now(PPID, now, now - datetime.timedelta(hours=1)) == now
 
 
 async def test_effective_now_capped_when_not_currently_charging(
@@ -1114,14 +1114,14 @@ async def test_effective_now_capped_when_not_currently_charging(
         (now - datetime.timedelta(minutes=20), "Charging"),
         (stopped_at, "SuspendedEV"),
     ]
-    assert coordinator._effective_now(PPID, now) == stopped_at
+    assert coordinator._effective_now(PPID, now, now - datetime.timedelta(hours=1)) == stopped_at
 
 
 async def test_effective_now_uncapped_with_no_transitions_yet(
     coordinator: PodHomeDataUpdateCoordinator
 ) -> None:
     now = datetime.datetime.now(datetime.timezone.utc)
-    assert coordinator._effective_now(PPID, now) == now
+    assert coordinator._effective_now(PPID, now, now - datetime.timedelta(hours=1)) == now
 
 
 async def test_current_charge_duration_schedule_start_trusted_end_freezes_on_observed_stop(
@@ -2064,8 +2064,7 @@ async def test_empty_charge_overrides_list_counts_as_fetched(
 async def test_live_duration_never_decreases_when_the_charger_goes_offline(
     hass: HomeAssistant,
 ) -> None:
-    """The charger going offline (Unknown) isn't a stop: the duration keeps counting instead of
-    stepping back to the last check-in."""
+    """While the charger is offline (Unknown), the duration holds at the last poll's value."""
     now = datetime.datetime.now(datetime.timezone.utc)
     api = _smart_session_api(now)
     api.async_smart_schedule_active.return_value = {
@@ -2091,7 +2090,7 @@ async def test_live_duration_never_decreases_when_the_charger_goes_offline(
     }
     result = await coordinator._async_fetch_data()
 
-    assert result[PPID].current_charge.duration >= counted
+    assert result[PPID].current_charge.duration == counted
 
 
 async def test_stop_seen_before_the_charger_goes_offline_stays_frozen(
@@ -2168,3 +2167,149 @@ async def test_duration_diagnostics_are_debug_logged(
     assert "kwh_used=2.0" in caplog.text
     assert f"Charge duration for {PPID} session 1: unknown: marked after a restart" in caplog.text
     assert f"Smart schedule for {PPID}: []" in caplog.text
+
+
+def _open_window_api(now: datetime.datetime) -> PodPointMobileApiClient:
+    """Smart Charging session started 2 hours ago, one charging window still open for an hour."""
+    api = _smart_session_api(now)
+    api.async_smart_schedule_active.return_value = {
+        "schedule": [
+            {
+                "type": "CHARGING",
+                "fromTimestamp": (now - datetime.timedelta(hours=2)).isoformat(),
+                "toTimestamp": (now + datetime.timedelta(hours=1)).isoformat(),
+            }
+        ]
+    }
+    return api
+
+
+async def _poll_states(
+    hass: HomeAssistant, api: PodPointMobileApiClient, states: list[tuple[str, datetime.datetime]]
+) -> PodHomeDataUpdateCoordinator:
+    """Poll once per (chargingState, lastSeenAt), committing each result."""
+    coordinator = _make_coordinator(hass, api)
+    for state, seen_at in states:
+        api.async_connectivity_status.return_value = {
+            "chargingState": state, "lastSeenAt": seen_at.isoformat(),
+        }
+        coordinator.data = await coordinator._async_fetch_data()
+    return coordinator
+
+
+async def test_reconnecting_still_charging_counts_the_outage(hass: HomeAssistant) -> None:
+    now = datetime.datetime.now(datetime.timezone.utc)
+    api = _open_window_api(now)
+    coordinator = await _poll_states(
+        hass, api,
+        [
+            ("Charging", now - datetime.timedelta(hours=1, minutes=30)),
+            ("Unknown", now - datetime.timedelta(hours=1, minutes=30)),
+            ("Charging", now),
+        ],
+    )
+
+    assert coordinator.data[PPID].current_charge.duration >= 7200
+
+
+async def test_reconnecting_stopped_freezes_at_the_outage_start(hass: HomeAssistant) -> None:
+    now = datetime.datetime.now(datetime.timezone.utc)
+    api = _open_window_api(now)
+    outage_start = now - datetime.timedelta(hours=1)
+    coordinator = await _poll_states(
+        hass, api,
+        [
+            ("Charging", outage_start),
+            ("Unknown", outage_start),
+            ("SuspendedEV", now),
+        ],
+    )
+
+    duration = coordinator.data[PPID].current_charge.duration
+    # Polls ran at `now`; the session started 2 hours earlier and the stop is the outage start.
+    assert duration is not None and 3595 <= duration <= 3605
+
+
+async def test_stop_before_an_outage_stays_the_stop_after_reconnecting(
+    hass: HomeAssistant,
+) -> None:
+    now = datetime.datetime.now(datetime.timezone.utc)
+    api = _open_window_api(now)
+    stopped_at = now - datetime.timedelta(hours=1)
+    coordinator = await _poll_states(
+        hass, api,
+        [
+            ("SuspendedEV", stopped_at),
+            ("Unknown", now - datetime.timedelta(minutes=30)),
+            ("SuspendedEV", now),
+        ],
+    )
+
+    assert coordinator.data[PPID].current_charge.duration == 3600
+
+
+async def test_restart_while_offline_keeps_the_duration(hass: HomeAssistant) -> None:
+    now = datetime.datetime.now(datetime.timezone.utc)
+    api = _smart_session_api(now)
+    api.async_connectivity_status.return_value = {
+        "chargingState": "Charging", "lastSeenAt": now.isoformat(),
+    }
+    coordinator = _make_coordinator(hass, api)
+    coordinator.data = await coordinator._async_fetch_data()
+    restarted = await _restart(coordinator)
+    api.async_connectivity_status.return_value = {
+        "chargingState": "Unknown",
+        "lastSeenAt": (now + datetime.timedelta(hours=2)).isoformat(),
+    }
+    _api3_session_stubs(api, started_at=now - datetime.timedelta(hours=2), kwh_used=2.0)
+
+    await restarted._async_fetch_data()
+
+    assert PPID not in restarted._duration_unknown_by_ppid
+
+
+async def test_unlinking_the_last_vehicle_clears_it(
+    api: PodPointMobileApiClient, coordinator: PodHomeDataUpdateCoordinator
+) -> None:
+    coordinator._vehicle_by_ppid = {PPID: make_vehicle()}
+    api.async_smart_charging_chargers_and_vehicles.return_value = []
+
+    result = await coordinator._async_fetch_data()
+
+    assert result[PPID].vehicle is None
+
+
+async def test_list_responses_from_dict_endpoints_are_skipped(
+    api: PodPointMobileApiClient, coordinator: PodHomeDataUpdateCoordinator
+) -> None:
+    api.async_smart_charging_preferences.return_value = [{"maxPrice": 0.1}]
+    api.async_get_remote_lock_status.return_value = [{"offMode": True}]
+    api.async_delegated_control.return_value = [{"statusEffectiveFrom": "2026-01-01T00:00:00Z"}]
+
+    result = await coordinator._async_fetch_data()
+
+    assert result[PPID].max_price is None
+    assert result[PPID].remote_lock_off_mode is None
+
+
+async def test_charge_shown_logged_once_while_the_live_duration_climbs(
+    hass: HomeAssistant, caplog: pytest.LogCaptureFixture
+) -> None:
+    caplog.set_level(logging.DEBUG, logger="custom_components.pod_home")
+    now = datetime.datetime.now(datetime.timezone.utc)
+    api = _open_window_api(now)
+    api.async_connectivity_status.return_value = {"chargingState": "Charging"}
+    coordinator = _make_coordinator(hass, api)
+    coordinator.data = await coordinator._async_fetch_data()
+    first = coordinator.data[PPID].current_charge.duration
+    # Same session, a minute more charging.
+    earlier = now - datetime.timedelta(hours=2, minutes=1)
+    _api3_session_stubs(api, started_at=earlier)
+    api.async_smart_schedule_active.return_value["schedule"][0]["fromTimestamp"] = (
+        earlier.isoformat()
+    )
+    coordinator._charges_fetched_at = None
+    coordinator.data = await coordinator._async_fetch_data()
+    assert coordinator.data[PPID].current_charge.duration != first
+
+    assert caplog.text.count(f"Charge sensors for {PPID} show the live session") == 1
