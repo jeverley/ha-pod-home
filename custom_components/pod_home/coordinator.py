@@ -7,7 +7,7 @@ import dataclasses
 from dataclasses import dataclass
 import datetime
 import logging
-from typing import TYPE_CHECKING, Any, NamedTuple, cast
+from typing import TYPE_CHECKING, Any, NamedTuple
 
 from homeassistant.core import HomeAssistant
 from homeassistant.exceptions import ConfigEntryAuthFailed
@@ -27,6 +27,7 @@ from .const import (
     CHARGING_STATE_CHARGING,
     CHARGING_STATE_OPTIONS,
     CHARGING_STATE_SUSPENDED_EV,
+    CHARGING_STATE_UNKNOWN,
     DELEGATED_CONTROL_ACTIVE,
     DELEGATED_CONTROL_OPTIONS,
     DOMAIN,
@@ -806,14 +807,13 @@ class PodHomeDataUpdateCoordinator(DataUpdateCoordinator[dict[str, PodHomeCharge
         """Await `coro`; on an API or connection error, log (deduped) and return {} instead of
         raising.
         Most endpoints here return a dict; a couple (e.g. GET /chargers/{ppid}/firmware) return
-        a bare list instead - `result or {}` only coerces a falsy result, a genuine list result
-        passes through unchanged. Does not catch PodPointMobileAuthError, which propagates to
-        _async_update_data.
+        a bare list instead, passed through unchanged even when empty. Does not catch
+        PodPointMobileAuthError, which propagates to _async_update_data.
         """
         try:
             result = await coro
             self._clear_warning(key)
-            return result or {}
+            return result if isinstance(result, list) else result or {}
         except _FETCH_ERRORS as exc:
             self._warn_once(key, f"{message}: {exc}")
             return {}
@@ -1115,11 +1115,11 @@ class PodHomeDataUpdateCoordinator(DataUpdateCoordinator[dict[str, PodHomeCharge
                 for ppid in ppids
             )
         )
-        # connectivity-status-v2 is always dict-shaped on success; _safe_call's {} fallback
-        # on error is a dict too - _safe_call's return type is only a union because it's
-        # shared with list-returning endpoints elsewhere, not because this call can produce
-        # one.
-        return dict(zip(ppids, cast("list[dict[str, Any]]", connectivity_results)))
+        # A non-dict response reads as no connectivity data this poll.
+        return {
+            ppid: result if isinstance(result, dict) else {}
+            for ppid, result in zip(ppids, connectivity_results)
+        }
 
     async def _async_preflight_connectivity_and_vehicles(
         self, chargers_raw: list[dict[str, Any]], now: datetime.datetime
@@ -1556,10 +1556,15 @@ class PodHomeDataUpdateCoordinator(DataUpdateCoordinator[dict[str, PodHomeCharge
         accumulating once charging has genuinely stopped (the vehicle finishing, or the charger
         not yet having caught up with a cancellation), rather than continuing for as long as a
         schedule window or override nominally stays open. Applies uniformly to schedule and
-        override events alike - tracks whether the vehicle is still drawing power."""
-        transitions = self._charging_state_transitions_by_ppid.get(ppid, [])
-        if transitions and transitions[-1][1] != CHARGING_STATE_CHARGING:
-            return transitions[-1][0]
+        override events alike - tracks whether the vehicle is still drawing power. Unknown (the
+        charger offline) is skipped: it isn't an observed stop."""
+        known = [
+            transition
+            for transition in self._charging_state_transitions_by_ppid.get(ppid, [])
+            if transition[1] != CHARGING_STATE_UNKNOWN
+        ]
+        if known and known[-1][1] != CHARGING_STATE_CHARGING:
+            return known[-1][0]
         return now
 
     def _resolve_schedule_events(

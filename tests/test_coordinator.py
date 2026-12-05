@@ -2049,3 +2049,86 @@ async def test_duration_lost_is_debug_logged(
     assert f"api3 session for {PPID}: id=1" in caplog.text
     assert "charging_duration=None" in caplog.text
     assert f"Charge duration for {PPID} session 1 became unknown (was 3600s)" in caplog.text
+
+
+async def test_empty_charge_overrides_list_counts_as_fetched(
+    api: PodPointMobileApiClient, coordinator: PodHomeDataUpdateCoordinator
+) -> None:
+    api.async_get_charge_overrides.return_value = []
+
+    result = await coordinator._async_fetch_data()
+
+    assert result[PPID].always_on_active is False
+
+
+async def test_live_duration_never_decreases_when_the_charger_goes_offline(
+    hass: HomeAssistant,
+) -> None:
+    """The charger going offline (Unknown) isn't a stop: the duration keeps counting instead of
+    stepping back to the last check-in."""
+    now = datetime.datetime.now(datetime.timezone.utc)
+    api = _smart_session_api(now)
+    api.async_smart_schedule_active.return_value = {
+        "schedule": [
+            {
+                "type": "CHARGING",
+                "fromTimestamp": (now - datetime.timedelta(hours=2)).isoformat(),
+                "toTimestamp": (now + datetime.timedelta(hours=1)).isoformat(),
+            }
+        ]
+    }
+    last_check_in = now - datetime.timedelta(minutes=1)
+    api.async_connectivity_status.return_value = {
+        "chargingState": "Charging", "lastSeenAt": last_check_in.isoformat(),
+    }
+    coordinator = _make_coordinator(hass, api)
+    coordinator.data = await coordinator._async_fetch_data()
+    counted = coordinator.data[PPID].current_charge.duration
+    assert counted is not None and counted >= 7200
+
+    api.async_connectivity_status.return_value = {
+        "chargingState": "Unknown", "lastSeenAt": last_check_in.isoformat(),
+    }
+    result = await coordinator._async_fetch_data()
+
+    assert result[PPID].current_charge.duration >= counted
+
+
+async def test_stop_seen_before_the_charger_goes_offline_stays_frozen(
+    hass: HomeAssistant,
+) -> None:
+    now = datetime.datetime.now(datetime.timezone.utc)
+    api = _smart_session_api(now)
+    api.async_smart_schedule_active.return_value = {
+        "schedule": [
+            {
+                "type": "CHARGING",
+                "fromTimestamp": (now - datetime.timedelta(hours=2)).isoformat(),
+                "toTimestamp": (now + datetime.timedelta(hours=1)).isoformat(),
+            }
+        ]
+    }
+    stopped_at = now - datetime.timedelta(hours=1)
+    api.async_connectivity_status.return_value = {
+        "chargingState": "SuspendedEV", "lastSeenAt": stopped_at.isoformat(),
+    }
+    coordinator = _make_coordinator(hass, api)
+    coordinator.data = await coordinator._async_fetch_data()
+    assert coordinator.data[PPID].current_charge.duration == 3600
+
+    api.async_connectivity_status.return_value = {
+        "chargingState": "Unknown", "lastSeenAt": now.isoformat(),
+    }
+    result = await coordinator._async_fetch_data()
+
+    assert result[PPID].current_charge.duration == 3600
+
+
+async def test_non_dict_connectivity_response_is_skipped(
+    api: PodPointMobileApiClient, coordinator: PodHomeDataUpdateCoordinator
+) -> None:
+    api.async_connectivity_status.return_value = []
+
+    result = await coordinator._async_fetch_data()
+
+    assert result[PPID].charging_state is None
