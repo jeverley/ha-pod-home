@@ -2132,3 +2132,39 @@ async def test_non_dict_connectivity_response_is_skipped(
     result = await coordinator._async_fetch_data()
 
     assert result[PPID].charging_state is None
+
+
+async def test_duration_diagnostics_are_debug_logged(
+    hass: HomeAssistant, caplog: pytest.LogCaptureFixture
+) -> None:
+    """The Smart schedule, the duration's path, the session the Charge sensors show, api3
+    energy changes and a restart marking the duration unknown are each logged."""
+    caplog.set_level(logging.DEBUG, logger="custom_components.pod_home")
+    now = datetime.datetime.now(datetime.timezone.utc)
+    api = _smart_session_api(now)
+    api.async_connectivity_status.return_value = {
+        "chargingState": "SuspendedEV", "lastSeenAt": now.isoformat(),
+    }
+    coordinator = _make_coordinator(hass, api)
+    coordinator.data = await coordinator._async_fetch_data()
+
+    assert f"Smart schedule for {PPID}: [('CHARGING'" in caplog.text
+    assert f"Charge duration for {PPID} session 1: schedule/override" in caplog.text
+    assert f"Charge sensors for {PPID} show the live session 1: duration=3600" in caplog.text
+    assert "kwh_used=1.0" in caplog.text
+
+    restarted = await _restart(coordinator)
+    api.async_connectivity_status.return_value = {
+        "chargingState": "SuspendedEV",
+        "lastSeenAt": (now + datetime.timedelta(hours=2)).isoformat(),
+    }
+    _api3_session_stubs(api, started_at=now - datetime.timedelta(hours=2), kwh_used=2.0)
+    api.async_smart_schedule_active.return_value = {}
+    caplog.clear()
+    await restarted._async_fetch_data()
+
+    assert f"Restart gap for {PPID}: session 1 duration marked unknown" in caplog.text
+    assert "energy 2.0 against snapshot" in caplog.text
+    assert "kwh_used=2.0" in caplog.text
+    assert f"Charge duration for {PPID} session 1: unknown: marked after a restart" in caplog.text
+    assert f"Smart schedule for {PPID}: []" in caplog.text

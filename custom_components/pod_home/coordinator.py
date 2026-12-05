@@ -41,6 +41,7 @@ from .helpers import (
     expand_manual_schedule_events,
     is_momentarily_unplugged,
     same_session_start,
+    select_last_charge,
     smart_schedule_events,
 )
 
@@ -554,7 +555,9 @@ class PodHomeDataUpdateCoordinator(DataUpdateCoordinator[dict[str, PodHomeCharge
         self._restored_last_seen_at_by_ppid: dict[str, datetime.datetime] = {}
         # Each charger's newest closed api3 session, from the last successful api3 charges fetch.
         self._api3_newest_finished_by_ppid: dict[str, PodHomeCharge] = {}
-        self._logged_api3_session_by_ppid: dict[str, tuple[Any, Any, str]] = {}
+        self._logged_api3_session_by_ppid: dict[str, tuple[Any, Any, Any, str]] = {}
+        # Last value debug-logged per ppid by _log_if_changed().
+        self._logged_by_key: dict[str, Any] = {}
         # False after a failed api3 charges fetch - retried every poll until it succeeds.
         self._api3_charges_ok = True
         # Whether api3 charges have been fetched successfully since startup.
@@ -1012,12 +1015,24 @@ class PodHomeDataUpdateCoordinator(DataUpdateCoordinator[dict[str, PodHomeCharge
             unplugged_at=None,
         )
 
+    def _log_if_changed(self, key: str, value: Any, message: str, *args: Any) -> None:
+        """Debug-log `message` when `value` differs from the last value logged under `key`."""
+        if not _LOGGER.isEnabledFor(logging.DEBUG) or self._logged_by_key.get(key) == value:
+            return
+        self._logged_by_key[key] = value
+        _LOGGER.debug(message, *args)
+
     def _log_api3_session(self, ppid: str, entry: dict[str, Any]) -> None:
-        """Debug-log the api3 entry behind a charger's current charge whenever its id, end or
-        charging duration changes."""
+        """Debug-log the api3 entry behind a charger's current charge whenever its id, end,
+        energy or charging duration changes."""
         if not _LOGGER.isEnabledFor(logging.DEBUG):
             return
-        key = (entry.get("id"), entry.get("ends_at"), repr(entry.get("charging_duration")))
+        key = (
+            entry.get("id"),
+            entry.get("ends_at"),
+            entry.get("kwh_used"),
+            repr(entry.get("charging_duration")),
+        )
         if self._logged_api3_session_by_ppid.get(ppid) == key:
             return
         self._logged_api3_session_by_ppid[ppid] = key
@@ -1627,9 +1642,11 @@ class PodHomeDataUpdateCoordinator(DataUpdateCoordinator[dict[str, PodHomeCharge
             # signal that's momentarily unavailable THIS poll, a different situation from "no
             # energy has been confirmed yet" (energy_total is monotonic, so once confirmed it
             # stays confirmed - this branch only ever applies before the very first confirmation).
+            self._log_duration_path(ppid, current_charge, "unknown: no energy confirmed yet")
             return None
         unknown_session = self._duration_unknown_by_ppid.get(ppid)
         if unknown_session == current_charge.id:
+            self._log_duration_path(ppid, current_charge, "unknown: marked after a restart")
             return None
         if unknown_session is not None:
             del self._duration_unknown_by_ppid[ppid]
@@ -1645,24 +1662,48 @@ class PodHomeDataUpdateCoordinator(DataUpdateCoordinator[dict[str, PodHomeCharge
             override_events=override_events,
         )
         if charging_seconds is not None:
+            self._log_duration_path(ppid, current_charge, "schedule/override")
             return charging_seconds
         snapshot = self._duration_snapshot_by_ppid.get(ppid)
         if snapshot is not None and not self._energy_delivered_since_snapshot(
             ppid, current_charge
         ):
+            self._log_duration_path(ppid, current_charge, "saved snapshot")
             return snapshot.duration
         # current_charging_seconds() only returns None when schedule_events is None AND
         # override_events is empty, so override_events is empty here too -
         # session_has_schedule alone decides freeze vs. fallback below.
         if not session_has_schedule:
             # Duration stays unknown when nothing has ever been available to refine against.
+            self._log_duration_path(
+                ppid, current_charge, "unknown: no schedule ever fetched for this session"
+            )
             return None
         previous_charger = self.data.get(ppid) if self.data else None
         previous_charge = previous_charger.current_charge if previous_charger else None
         if previous_charge is not None and previous_charge.id == current_charge.id:
+            self._log_duration_path(
+                ppid, current_charge,
+                "previous poll's value" if previous_charge.duration is not None
+                else "unknown: previous poll's value was unknown",
+            )
             return previous_charge.duration
         # First poll of this session with no refinement yet - unknown.
+        self._log_duration_path(
+            ppid, current_charge,
+            "unknown: no schedule or override this poll, energy since the snapshot, "
+            "no previous poll of this session",
+        )
         return None
+
+    def _log_duration_path(self, ppid: str, current_charge: PodHomeCharge, path: str) -> None:
+        """Debug-log which path decided the live charge duration, whenever it changes."""
+        self._log_if_changed(
+            f"duration_path:{ppid}",
+            (current_charge.id, path),
+            "Charge duration for %s session %s: %s (energy=%s)",
+            ppid, current_charge.id, path, current_charge.energy_total,
+        )
 
     def _current_charge_duration(
         self,
@@ -1775,6 +1816,14 @@ class PodHomeDataUpdateCoordinator(DataUpdateCoordinator[dict[str, PodHomeCharge
             )
             smart_schedule_raw = {}
         smart_schedule_windows = self._parse_smart_schedule(smart_schedule_raw)
+        if delegated_control_status == DELEGATED_CONTROL_ACTIVE:
+            windows = [
+                (w.type, w.from_timestamp or w.timestamp, w.to_timestamp)
+                for w in smart_schedule_windows or []
+            ]
+            self._log_if_changed(
+                f"smart_schedule:{ppid}", windows, "Smart schedule for %s: %s", ppid, windows
+            )
         if preferences_raw:
             self._max_price_by_ppid[ppid] = preferences_raw.get("maxPrice")
         # Only overwrite on a genuine list response (a failed fetch falls back to {} via
@@ -1868,6 +1917,7 @@ class PodHomeDataUpdateCoordinator(DataUpdateCoordinator[dict[str, PodHomeCharge
             ppid, now, tz, delegated_control_status, smart_schedule_windows
         )
         self._log_duration_lost(ppid, current_charge)
+        self._log_charge_shown(ppid, current_charge, latest_charge)
         override_state = self._charge_override_by_ppid.get(ppid)
 
         return PodHomeCharger(
@@ -1906,6 +1956,22 @@ class PodHomeDataUpdateCoordinator(DataUpdateCoordinator[dict[str, PodHomeCharge
             remote_lock_off_mode=self._remote_lock_off_mode_by_ppid.get(ppid),
             always_on_active=override_state.always_on_active if override_state else None,
             override_requested_at=override_state.requested_at if override_state else None,
+        )
+
+    def _log_charge_shown(
+        self, ppid: str, current: PodHomeCharge | None, latest: PodHomeCharge | None
+    ) -> None:
+        """Debug-log which session the Charge sensors show, whenever it or its duration
+        changes."""
+        shown = select_last_charge(current, latest)
+        if shown is None:
+            return
+        source = "live" if shown is current else "finished"
+        self._log_if_changed(
+            f"charge_shown:{ppid}",
+            (source, shown.id, shown.duration),
+            "Charge sensors for %s show the %s session %s: duration=%s energy=%s",
+            ppid, source, shown.id, shown.duration, shown.energy_total,
         )
 
     def _log_duration_lost(self, ppid: str, current: PodHomeCharge | None) -> None:
@@ -1960,6 +2026,19 @@ class PodHomeDataUpdateCoordinator(DataUpdateCoordinator[dict[str, PodHomeCharge
         if not self._energy_delivered_since_snapshot(ppid, current):
             return
         self._duration_unknown_by_ppid[ppid] = current.id
+        transitions = self._charging_state_transitions_by_ppid.get(ppid, [])
+        _LOGGER.debug(
+            "Restart gap for %s: session %s duration marked unknown - last seen %s before the "
+            "restart (%s), %s now (%s), energy %s against snapshot %s",
+            ppid,
+            current.id,
+            restored,
+            transitions[-1][1] if transitions else None,
+            last_seen_at,
+            charging_state,
+            current.energy_total,
+            self._duration_snapshot_by_ppid.get(ppid),
+        )
 
     def _energy_delivered_since_snapshot(self, ppid: str, current: PodHomeCharge) -> bool:
         """Whether this session has delivered energy since its saved duration snapshot, or
