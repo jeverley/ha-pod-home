@@ -553,6 +553,7 @@ class PodHomeDataUpdateCoordinator(DataUpdateCoordinator[dict[str, PodHomeCharge
         self._restored_last_seen_at_by_ppid: dict[str, datetime.datetime] = {}
         # Each charger's newest closed api3 session, from the last successful api3 charges fetch.
         self._api3_newest_finished_by_ppid: dict[str, PodHomeCharge] = {}
+        self._logged_api3_session_by_ppid: dict[str, tuple[Any, Any, str]] = {}
         # False after a failed api3 charges fetch - retried every poll until it succeeds.
         self._api3_charges_ok = True
         # Whether api3 charges have been fetched successfully since startup.
@@ -941,6 +942,7 @@ class PodHomeDataUpdateCoordinator(DataUpdateCoordinator[dict[str, PodHomeCharge
         pod_id_to_ppid = {pod_id: ppid for ppid, pod_id in self._api3_pod_id_by_ppid.items()}
         current_by_ppid: dict[str, PodHomeCharge] = {}
         newest_finished_by_ppid: dict[str, PodHomeCharge] = {}
+        raw_by_charge_id: dict[str, dict[str, Any]] = {}
         open_entry_seen = False
         unmatched_pod_ids: set[Any] = set()
         for entry in (charges_resp or {}).get("charges") or []:
@@ -951,6 +953,7 @@ class PodHomeDataUpdateCoordinator(DataUpdateCoordinator[dict[str, PodHomeCharge
                     finished = self._parse_api3_charge(entry)
                     if finished is not None:
                         newest_finished_by_ppid[ppid] = finished
+                        raw_by_charge_id[finished.id] = entry
                 continue
             open_entry_seen = True
             if not ppid:
@@ -961,9 +964,12 @@ class PodHomeDataUpdateCoordinator(DataUpdateCoordinator[dict[str, PodHomeCharge
             charge = self._parse_api3_charge(entry)
             if charge is not None:
                 current_by_ppid[ppid] = charge
+                raw_by_charge_id[charge.id] = entry
         for ppid, finished in newest_finished_by_ppid.items():
             if ppid not in current_by_ppid and self._awaiting_charges_listing(ppid, finished, now):
                 current_by_ppid[ppid] = finished
+        for ppid, charge in current_by_ppid.items():
+            self._log_api3_session(ppid, raw_by_charge_id.get(charge.id, {}))
         # At least one open session and a real pod-id mapping to check it against, but none
         # matched - warn once.
         if open_entry_seen and pod_id_to_ppid and not current_by_ppid:
@@ -1004,6 +1010,25 @@ class PodHomeDataUpdateCoordinator(DataUpdateCoordinator[dict[str, PodHomeCharge
             or (entry.get("billing_account") or {}).get("currency"),
             plugged_in_at=None,
             unplugged_at=None,
+        )
+
+    def _log_api3_session(self, ppid: str, entry: dict[str, Any]) -> None:
+        """Debug-log the api3 entry behind a charger's current charge whenever its id, end or
+        charging duration changes."""
+        if not _LOGGER.isEnabledFor(logging.DEBUG):
+            return
+        key = (entry.get("id"), entry.get("ends_at"), repr(entry.get("charging_duration")))
+        if self._logged_api3_session_by_ppid.get(ppid) == key:
+            return
+        self._logged_api3_session_by_ppid[ppid] = key
+        _LOGGER.debug(
+            "api3 session for %s: id=%s starts_at=%s ends_at=%s kwh_used=%s charging_duration=%r",
+            ppid,
+            entry.get("id"),
+            entry.get("starts_at"),
+            entry.get("ends_at"),
+            entry.get("kwh_used"),
+            entry.get("charging_duration"),
         )
 
     def _awaiting_charges_listing(
@@ -1837,6 +1862,7 @@ class PodHomeDataUpdateCoordinator(DataUpdateCoordinator[dict[str, PodHomeCharge
         current_charge = self._current_charge_duration(
             ppid, now, tz, delegated_control_status, smart_schedule_windows
         )
+        self._log_duration_lost(ppid, current_charge)
         override_state = self._charge_override_by_ppid.get(ppid)
 
         return PodHomeCharger(
@@ -1875,6 +1901,31 @@ class PodHomeDataUpdateCoordinator(DataUpdateCoordinator[dict[str, PodHomeCharge
             remote_lock_off_mode=self._remote_lock_off_mode_by_ppid.get(ppid),
             always_on_active=override_state.always_on_active if override_state else None,
             override_requested_at=override_state.requested_at if override_state else None,
+        )
+
+    def _log_duration_lost(self, ppid: str, current: PodHomeCharge | None) -> None:
+        """Debug-log a session whose charge duration was known last poll and isn't now."""
+        previous_charger = self.data.get(ppid) if self.data else None
+        previous = previous_charger.current_charge if previous_charger else None
+        if (
+            current is None
+            or current.duration is not None
+            or previous is None
+            or previous.id != current.id
+            or previous.duration is None
+        ):
+            return
+        snapshot = self._duration_snapshot_by_ppid.get(ppid)
+        _LOGGER.debug(
+            "Charge duration for %s session %s became unknown (was %ss): ended_at=%s "
+            "energy=%s snapshot=%s marked_unknown=%s",
+            ppid,
+            current.id,
+            previous.duration,
+            current.ended_at,
+            current.energy_total,
+            snapshot,
+            self._duration_unknown_by_ppid.get(ppid) == current.id,
         )
 
     def _check_restart_gap(

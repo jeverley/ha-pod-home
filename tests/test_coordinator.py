@@ -7,6 +7,7 @@ coordinator's own parsing/staleness/error-handling logic, in isolation from conf
 from __future__ import annotations
 
 import datetime
+import logging
 from unittest.mock import AsyncMock, patch
 from zoneinfo import ZoneInfo
 
@@ -2022,3 +2023,29 @@ async def test_shutdown_survives_a_failed_save(
 
     coordinator._total_energy_store.async_save.assert_awaited_once()
     assert "Couldn't save" in caplog.text
+
+
+async def test_duration_lost_is_debug_logged(
+    hass: HomeAssistant, caplog: pytest.LogCaptureFixture
+) -> None:
+    """A session api3 closes without a charging duration, while /charges hasn't listed it,
+    loses its known duration - both the api3 entry and the loss are logged."""
+    caplog.set_level(logging.DEBUG, logger="custom_components.pod_home")
+    now = datetime.datetime.now(datetime.timezone.utc)
+    api = _smart_session_api(now)
+    api.async_connectivity_status.return_value = {"chargingState": "SuspendedEV"}
+    coordinator = _make_coordinator(hass, api)
+    coordinator.data = await coordinator._async_fetch_data()
+    assert coordinator.data[PPID].current_charge.duration == 3600
+
+    closed = dict(api.async_api3_charges.return_value["charges"][0])
+    # Ends after tracking started, so it stays current until /charges lists it.
+    closed["ends_at"] = (now + datetime.timedelta(minutes=1)).isoformat()
+    api.async_api3_charges.return_value = {"charges": [closed]}
+    coordinator._charges_fetched_at = None
+    coordinator.data = await coordinator._async_fetch_data()
+
+    assert coordinator.data[PPID].current_charge.duration is None
+    assert f"api3 session for {PPID}: id=1" in caplog.text
+    assert "charging_duration=None" in caplog.text
+    assert f"Charge duration for {PPID} session 1 became unknown (was 3600s)" in caplog.text
