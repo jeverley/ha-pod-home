@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import datetime
 import logging
+from typing import Any
 from unittest.mock import AsyncMock, patch
 from zoneinfo import ZoneInfo
 
@@ -2595,6 +2596,34 @@ async def test_gap_awaiting_api3_starts_from_the_reading_before_it(hass: HomeAss
     assert (gap.start, gap.start_energy) == (now - datetime.timedelta(minutes=40), 3.0)
 
 
+async def test_failed_api3_fetch_records_no_energy_and_keeps_a_gap_pending(
+    hass: HomeAssistant,
+) -> None:
+    """A Charging check-in on a poll where the api3 fetch fails adds no reading, since the
+    session's energy is the previous poll's, and a gap ending there waits for a good fetch."""
+    now = datetime.datetime.now(datetime.timezone.utc)
+    session_start = now - datetime.timedelta(minutes=60)
+    api = _open_window_api(now)
+    coordinator = _make_coordinator(hass, api)
+    await _replay(
+        coordinator, api, session_start,
+        _readings(session_start, [1.0, 1.5, 2.0]),
+    )
+    readings = list(coordinator._energy_trace_by_ppid[PPID].readings)
+
+    api.async_connectivity_status.return_value = {
+        "chargingState": "Charging",
+        "lastSeenAt": (now - datetime.timedelta(minutes=20)).isoformat(),
+    }
+    api.async_api3_charges.side_effect = PodPointMobileApiError(500, {})
+    coordinator._charges_fetched_at = None
+    coordinator.data = await coordinator._async_fetch_data()
+
+    assert coordinator._energy_trace_by_ppid[PPID].readings == readings
+    assert PPID in coordinator._pending_gap_by_ppid
+    assert PPID not in coordinator._charging_gaps_by_ppid
+
+
 async def test_gap_starts_at_an_earlier_last_reading(
     coordinator: PodHomeDataUpdateCoordinator,
 ) -> None:
@@ -2635,3 +2664,64 @@ async def test_check_ins_derived_from_older_saved_state_while_offline(
     assert coordinator._last_charging_seen_at_by_ppid == {PPID: last_charging_at}
     assert coordinator._last_known_seen_at_by_ppid == {PPID: last_charging_at}
     assert coordinator._last_known_state_by_ppid == {PPID: "Charging"}
+
+
+async def test_closed_session_with_energy_is_held(hass: HomeAssistant) -> None:
+    now = datetime.datetime.now(datetime.timezone.utc)
+    api = make_stub_api()
+    _api3_session_stubs(api, started_at=now - datetime.timedelta(hours=1), kwh_used=2.0)
+    api.async_api3_charges.return_value["charges"][0]["ends_at"] = now.isoformat()
+    coordinator = _make_coordinator(hass, api)
+    coordinator._total_started_at_by_ppid[PPID] = now - datetime.timedelta(days=1)
+
+    result = await coordinator._async_fetch_data()
+
+    assert result[PPID].current_charge is not None
+
+
+async def test_closed_session_with_no_energy_shows_once_listed(hass: HomeAssistant) -> None:
+    """Plugged in and unplugged with nothing delivered: the last charge stays until /charges
+    lists the 0 kWh session, which then shows."""
+    now = datetime.datetime.now(datetime.timezone.utc)
+    started_at = now - datetime.timedelta(hours=1)
+    api = make_stub_api()
+    _api3_session_stubs(api, started_at=started_at, kwh_used=0)
+    api.async_api3_charges.return_value["charges"][0]["ends_at"] = now.isoformat()
+    coordinator = _make_coordinator(hass, api)
+    coordinator._total_started_at_by_ppid[PPID] = now - datetime.timedelta(days=1)
+    previous = make_charge(
+        id="previous",
+        started_at=now - datetime.timedelta(days=1),
+        ended_at=now - datetime.timedelta(days=1) + datetime.timedelta(hours=5),
+    )
+    coordinator._latest_charge_by_ppid[PPID] = previous
+
+    api.async_charges.return_value = {"data": {"charges": [_listed_charge("previous", previous)]}}
+
+    result = await coordinator._async_fetch_data()
+    shown = select_last_charge(result[PPID].current_charge, result[PPID].latest_charge)
+    assert shown is not None and shown.id == "previous"
+
+    empty = make_charge(id="empty", started_at=started_at, ended_at=now, energy_total=0.0)
+    api.async_charges.return_value = {
+        "data": {"charges": [_listed_charge("previous", previous), _listed_charge("empty", empty)]}
+    }
+    coordinator._charges_fetched_at = None
+
+    result = await coordinator._async_fetch_data()
+    shown = select_last_charge(result[PPID].current_charge, result[PPID].latest_charge)
+    assert shown is not None
+    assert (shown.id, shown.energy_total) == ("empty", 0.0)
+
+
+def _listed_charge(charge_id: str, charge: PodHomeCharge) -> dict[str, Any]:
+    """A mobile-api /charges entry for PPID describing `charge`."""
+    assert charge.ended_at is not None
+    return {
+        "id": charge_id,
+        "startedAt": charge.started_at.isoformat(),
+        "endedAt": charge.ended_at.isoformat(),
+        "energyTotal": charge.energy_total,
+        "cost": {"amount": 0},
+        "charger": {"id": PPID},
+    }

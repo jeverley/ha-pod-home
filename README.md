@@ -53,7 +53,7 @@ Scheme (see below).
 | Entity             | Category   | Type          | Notes |
 | ------------------ | ---------- | ------------- | ----- |
 | Status             | Sensors    | Sensor        | Charging, Paused, Available, Finished, Pending (boost not yet picked up by the charger), etc. |
-| Charge duration    | Sensors    | Sensor        | Current charge, or the last finished one |
+| Charge duration    | Sensors    | Sensor        | Current charge once energy is delivered, otherwise the last finished one |
 | Charge energy      | Sensors    | Sensor        | Per charge; not for the Energy Dashboard |
 | Charge cost        | Sensors    | Sensor        | Per charge |
 | Month energy       | Sensors    | Sensor        | Finished charges, resets monthly |

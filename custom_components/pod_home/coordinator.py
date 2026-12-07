@@ -1705,10 +1705,7 @@ class PodHomeDataUpdateCoordinator(DataUpdateCoordinator[dict[str, PodHomeCharge
 
     @staticmethod
     def _has_confirmed_energy(current_charge: PodHomeCharge) -> bool:
-        """Real, measured proof this session has delivered at least some energy - energy_total
-        (api3's kwh_used) is a direct measurement: if it's grown, power definitely flowed.
-        Session-wide, not per-window - a rare multi-window single session would have a later
-        window inherit an earlier one's confirmation, accepted rather than solved here."""
+        """Whether api3 reports any energy delivered in this session."""
         return current_charge.energy_total is not None and current_charge.energy_total > 0
 
     def _confirmed_override_events(
@@ -2221,7 +2218,7 @@ class PodHomeDataUpdateCoordinator(DataUpdateCoordinator[dict[str, PodHomeCharge
         self, ppid: str, charging_state: str | None, last_seen_at: datetime.datetime | None
     ) -> None:
         """Record a check-in with a known chargingState, checking any gap since the previous
-        one once api3 charges have been fetched."""
+        one on a poll whose api3 charges fetch succeeded."""
         if charging_state in (None, CHARGING_STATE_UNKNOWN) or last_seen_at is None:
             return
         previous_seen_at = self._last_known_seen_at_by_ppid.get(ppid)
@@ -2235,7 +2232,7 @@ class PodHomeDataUpdateCoordinator(DataUpdateCoordinator[dict[str, PodHomeCharge
         ):
             gap = (previous_seen_at, previous_state)
         if gap is not None:
-            if self._api3_charges_fetched:
+            if self._api3_charges_ok and self._api3_charges_fetched:
                 self._check_check_in_gap(ppid, gap, charging_state, last_seen_at)
             else:
                 self._pending_gap_by_ppid[ppid] = gap
@@ -2311,11 +2308,13 @@ class PodHomeDataUpdateCoordinator(DataUpdateCoordinator[dict[str, PodHomeCharge
         self, ppid: str, charging_state: str | None, last_seen_at: datetime.datetime | None
     ) -> None:
         """At a new Charging check-in, record the open session's energy and update the charging
-        its gaps have proven. Skipped while a gap awaits checking, so the trace ends before it."""
+        its gaps have proven. Skipped while a gap awaits checking, so the trace ends before it,
+        and when this poll's api3 charges fetch failed."""
         current = self._current_charge_by_ppid.get(ppid)
         if (
             charging_state != CHARGING_STATE_CHARGING
             or last_seen_at is None
+            or not self._api3_charges_ok
             or ppid in self._pending_gap_by_ppid
             or current is None
             or current.ended_at is not None

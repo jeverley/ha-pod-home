@@ -46,8 +46,7 @@ class PodHomeEntity(CoordinatorEntity[PodHomeDataUpdateCoordinator]):
 
     @property
     def last_charge(self) -> PodHomeCharge | None:
-        """The active session if one's in progress, else the last finished one. See
-        select_last_charge() (helpers.py)."""
+        """The live session once it has delivered energy, otherwise the last finished one."""
         charger = self.charger
         if not charger:
             return None

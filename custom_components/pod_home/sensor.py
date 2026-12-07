@@ -183,8 +183,8 @@ class PodHomeStatusSensor(PodHomeEntity, SensorEntity):
 
 
 class PodHomeChargeDurationSensor(PodHomeEntity, SensorEntity):
-    """Duration of the most recent charge session - live (current_charge) if in progress, else
-    the last finished one (latest_charge). While live, this is refined cumulative charging time
+    """Duration of the live session (current_charge) once it has delivered energy, otherwise the
+    last finished one (latest_charge). While live, this is refined cumulative charging time
     where possible (see current_charging_seconds(), helpers.py), in either Charging Scheme, using
     whichever schedule/override data is available this poll. Native unit stays seconds for full
     recorder precision; suggested_unit_of_measurement only changes the default display to hours."""
@@ -206,8 +206,8 @@ class PodHomeChargeDurationSensor(PodHomeEntity, SensorEntity):
 
 
 class PodHomeChargeEnergySensor(PodHomeEntity, SensorEntity):
-    """Energy delivered in the most recent charge session - live if in progress (current_charge),
-    else the last finished one (latest_charge). A session snapshot, not dashboard-safe."""
+    """Energy delivered in the live session (current_charge) once it has delivered energy,
+    otherwise the last finished one (latest_charge). A session snapshot, not dashboard-safe."""
 
     _attr_translation_key = "charge_energy"
     _attr_device_class = SensorDeviceClass.ENERGY
@@ -225,8 +225,8 @@ class PodHomeChargeEnergySensor(PodHomeEntity, SensorEntity):
 
 
 class PodHomeChargeCostSensor(PodHomeEntity, SensorEntity):
-    """None while a session is in progress; populates once mobile-api reports it finished
-    (latest_charge, via select_last_charge()). A session snapshot, not dashboard-safe."""
+    """Cost of the last finished session (latest_charge) until the live one has delivered
+    energy, then None until mobile-api reports it finished. A session snapshot, not dashboard-safe."""
 
     _attr_translation_key = "charge_cost"
     _attr_device_class = SensorDeviceClass.MONETARY

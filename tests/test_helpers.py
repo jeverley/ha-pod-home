@@ -338,6 +338,15 @@ def test_select_last_charge_within_tolerance_counts_as_same_session():
     assert helpers.select_last_charge(current, latest) is latest
 
 
+@pytest.mark.parametrize("energy", [0, None])
+def test_select_last_charge_skips_a_session_with_no_energy(energy):
+    started = datetime.datetime(2026, 1, 1, tzinfo=UTC)
+    current = _charge(started_at=started + datetime.timedelta(hours=1), energy_total=energy)
+    latest = _charge(started_at=started, ended_at=started + datetime.timedelta(minutes=30))
+    assert helpers.select_last_charge(current, latest) is latest
+    assert helpers.select_last_charge(current, None) is None
+
+
 # ---------------------------------------------------------------------------
 # is_single_rate_tariff / charging_priority_label / max_price_for_charging_priority
 # ---------------------------------------------------------------------------
