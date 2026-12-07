@@ -251,7 +251,10 @@ def select_last_charge(
     Prefers mobile-api's finalized snapshot once both describe the same session (matching
     started_at within _SAME_SESSION_TOLERANCE) and mobile-api shows it ended; otherwise
     current_charge wins, including when the two refer to different sessions (a new one api3
-    already sees that mobile-api hasn't reported back yet)."""
+    already sees that mobile-api hasn't reported back yet). A current_charge with no energy
+    delivered yet never wins."""
+    if current_charge is not None and not current_charge.energy_total:
+        return latest_charge
     if not current_charge or not latest_charge:
         return current_charge or latest_charge
     if (

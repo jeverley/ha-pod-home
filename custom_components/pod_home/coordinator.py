@@ -7,7 +7,7 @@ import dataclasses
 from dataclasses import dataclass
 import datetime
 import logging
-from typing import TYPE_CHECKING, Any, NamedTuple, cast
+from typing import TYPE_CHECKING, Any, NamedTuple
 
 from homeassistant.core import HomeAssistant
 from homeassistant.exceptions import ConfigEntryAuthFailed
@@ -27,6 +27,7 @@ from .const import (
     CHARGING_STATE_CHARGING,
     CHARGING_STATE_OPTIONS,
     CHARGING_STATE_SUSPENDED_EV,
+    CHARGING_STATE_UNKNOWN,
     DELEGATED_CONTROL_ACTIVE,
     DELEGATED_CONTROL_OPTIONS,
     DOMAIN,
@@ -40,6 +41,7 @@ from .helpers import (
     expand_manual_schedule_events,
     is_momentarily_unplugged,
     same_session_start,
+    select_last_charge,
     smart_schedule_events,
 )
 
@@ -62,6 +64,15 @@ CHECK_IN_BUFFER = datetime.timedelta(seconds=5)
 OVERRIDE_LOG_WINDOW = datetime.timedelta(hours=24)
 # Longest gap between two consecutive charger check-ins, plus margin.
 CHECK_IN_GAP_TOLERANCE = datetime.timedelta(minutes=6)
+# Longest gap between check-ins that misses at most one check-in, plus margin.
+MISSED_CHECK_IN_TOLERANCE = datetime.timedelta(minutes=11)
+# How far back an open session's Charging energy readings are kept.
+ENERGY_TRACE_WINDOW = datetime.timedelta(minutes=30)
+# The largest api3 energy step over this span of charging is taken to bound what a later
+# update can still add for it (unconfirmed).
+ENERGY_STEP_WINDOW = datetime.timedelta(minutes=15)
+# Shortest span of readings a charge rate is measured over.
+ENERGY_RATE_MIN_SPAN = datetime.timedelta(minutes=15)
 # How far back _charging_state_transitions_by_ppid keeps entries - bounds an otherwise
 # unbounded-over-uptime list; a real charging session never spans this long.
 CHARGING_STATE_TRANSITION_RETENTION = datetime.timedelta(days=2)
@@ -342,6 +353,57 @@ class _DurationSnapshot(NamedTuple):
     energy_total: float | None
 
 
+# Absorbs float error when comparing kWh values reported to 0.1 kWh.
+ENERGY_EPSILON = 1e-6
+
+
+def _energy_step(readings: list[tuple[datetime.datetime, float]]) -> float:
+    """The largest rise between consecutive readings over the last ENERGY_STEP_WINDOW."""
+    if not readings:
+        return 0.0
+    cutoff = readings[-1][0] - ENERGY_STEP_WINDOW
+    return max(
+        (
+            later[1] - earlier[1]
+            for earlier, later in zip(readings, readings[1:])
+            if later[0] >= cutoff
+        ),
+        default=0.0,
+    )
+
+
+def _energy_rate(readings: list[tuple[datetime.datetime, float]]) -> float | None:
+    """kWh per second across the readings, or None over less than ENERGY_RATE_MIN_SPAN."""
+    if len(readings) < 2:
+        return None
+    span = readings[-1][0] - readings[0][0]
+    rise = readings[-1][1] - readings[0][1]
+    if span < ENERGY_RATE_MIN_SPAN or rise <= 0:
+        return None
+    return rise / span.total_seconds()
+
+
+class _EnergyTrace(NamedTuple):
+    """An open session's (lastSeenAt, energy) readings at its recent Charging check-ins."""
+
+    session_id: str
+    readings: list[tuple[datetime.datetime, float]]
+
+
+@dataclass
+class _ChargingGap:
+    """A gap in check-ins with Charging on both sides, and the charging time within it that
+    the energy delivered proves."""
+
+    session_id: str
+    start: datetime.datetime
+    end: datetime.datetime
+    start_energy: float
+    rate: float | None  # kWh per second; None credits nothing
+    step: float  # kWh
+    credited: float  # seconds
+
+
 def _is_int(value: object) -> bool:
     """Whether value is an int (bools excluded)."""
     return isinstance(value, int) and not isinstance(value, bool)
@@ -544,16 +606,28 @@ class PodHomeDataUpdateCoordinator(DataUpdateCoordinator[dict[str, PodHomeCharge
         # Each charger's last derived open-session duration, persisted - see
         # _derive_charging_seconds().
         self._duration_snapshot_by_ppid: dict[str, _DurationSnapshot] = {}
-        # Session id per charger whose duration is unknown: charging stopped unseen while Home
-        # Assistant was down - see _check_restart_gap().
+        # Session id per charger whose duration is unknown: a gap in check-ins may hide when
+        # charging stopped - see _check_check_in_gap().
         self._duration_unknown_by_ppid: dict[str, str] = {}
-        # Each charger's latest lastSeenAt, persisted. The value restored at startup is consumed
-        # by that charger's first evaluable poll - see _check_restart_gap().
+        # Each charger's latest lastSeenAt.
         self._last_seen_at_by_ppid: dict[str, datetime.datetime] = {}
-        self._restored_last_seen_at_by_ppid: dict[str, datetime.datetime] = {}
+        # Each charger's latest check-in with a known chargingState, and latest Charging
+        # check-in, persisted - see _record_check_in().
+        self._last_known_seen_at_by_ppid: dict[str, datetime.datetime] = {}
+        self._last_known_state_by_ppid: dict[str, str] = {}
+        self._last_charging_seen_at_by_ppid: dict[str, datetime.datetime] = {}
+        # The (lastSeenAt, chargingState) before a check-in gap, awaiting a successful api3
+        # charges fetch - see _record_check_in().
+        self._pending_gap_by_ppid: dict[str, tuple[datetime.datetime, str]] = {}
+        # Each charger's energy readings while charging, and the gaps charging on both sides in
+        # its open session, persisted - see _record_energy().
+        self._energy_trace_by_ppid: dict[str, _EnergyTrace] = {}
+        self._charging_gaps_by_ppid: dict[str, list[_ChargingGap]] = {}
         # Each charger's newest closed api3 session, from the last successful api3 charges fetch.
         self._api3_newest_finished_by_ppid: dict[str, PodHomeCharge] = {}
-        self._logged_api3_session_by_ppid: dict[str, tuple[Any, Any, str]] = {}
+        self._logged_api3_session_by_ppid: dict[str, tuple[Any, Any, Any, str]] = {}
+        # Last value debug-logged per ppid by _log_if_changed().
+        self._logged_by_key: dict[str, Any] = {}
         # False after a failed api3 charges fetch - retried every poll until it succeeds.
         self._api3_charges_ok = True
         # Whether api3 charges have been fetched successfully since startup.
@@ -565,7 +639,7 @@ class PodHomeDataUpdateCoordinator(DataUpdateCoordinator[dict[str, PodHomeCharge
         # unplugged. Drives adaptive polling.
         self._plugged_in_at: dict[str, datetime.datetime] = {}
         # Per-ppid (lastSeenAt, chargingState) pairs, recorded on genuine change - see
-        # _record_charging_state_transition()/_confirmed_override_events()/_effective_now().
+        # _record_charging_state_transition()/_confirmed_override_events().
         self._charging_state_transitions_by_ppid: dict[
             str, list[tuple[datetime.datetime, str]]
         ] = {}
@@ -605,12 +679,13 @@ class PodHomeDataUpdateCoordinator(DataUpdateCoordinator[dict[str, PodHomeCharge
             self._charging_state_transitions_by_ppid = self._parse_transitions(
                 data.get("charging_state_transitions")
             )
-            self._last_seen_at_by_ppid = self._parse_sticky_dict(data.get("last_seen_at"))
-            self._restored_last_seen_at_by_ppid = dict(self._last_seen_at_by_ppid)
+            self._load_check_ins(data)
             self._duration_snapshot_by_ppid = self._parse_duration_snapshots(
                 data.get("duration_snapshot")
             )
             self._duration_unknown_by_ppid = self._parse_str_dict(data.get("duration_unknown"))
+            self._energy_trace_by_ppid = self._parse_energy_traces(data.get("energy_trace"))
+            self._charging_gaps_by_ppid = self._parse_charging_gaps(data.get("charging_gaps"))
 
         try:
             total_data = await self._total_energy_store.async_load()
@@ -632,6 +707,41 @@ class PodHomeDataUpdateCoordinator(DataUpdateCoordinator[dict[str, PodHomeCharge
             if isinstance(value, (int, float)):
                 result[ppid] = value
         return result
+
+    def _load_check_ins(self, data: dict[str, Any]) -> None:
+        """Restore the latest known and Charging check-ins, or derive them from the older
+        last_seen_at and transitions keys."""
+        if "last_known_seen_at" in data:
+            self._last_known_seen_at_by_ppid = self._parse_sticky_dict(
+                data.get("last_known_seen_at")
+            )
+            self._last_known_state_by_ppid = self._parse_str_dict(data.get("last_known_state"))
+            self._last_charging_seen_at_by_ppid = self._parse_sticky_dict(
+                data.get("last_charging_seen_at")
+            )
+            return
+        last_seen_at = self._parse_sticky_dict(data.get("last_seen_at"))
+        for ppid, transitions in self._charging_state_transitions_by_ppid.items():
+            for (charging_at, state), (next_at, _) in zip(transitions, transitions[1:]):
+                if state == CHARGING_STATE_CHARGING:
+                    # The last Charging check-in is at most one check-in before the next entry.
+                    self._last_charging_seen_at_by_ppid[ppid] = max(
+                        charging_at, next_at - CHECK_IN_GAP_TOLERANCE
+                    )
+            known = [t for t in transitions if t[1] != CHARGING_STATE_UNKNOWN]
+            if not known:
+                continue
+            state = known[-1][1]
+            if transitions[-1][1] != CHARGING_STATE_UNKNOWN and ppid in last_seen_at:
+                seen_at = last_seen_at[ppid]
+                if state == CHARGING_STATE_CHARGING:
+                    self._last_charging_seen_at_by_ppid[ppid] = seen_at
+            elif state == CHARGING_STATE_CHARGING:
+                seen_at = self._last_charging_seen_at_by_ppid.get(ppid, known[-1][0])
+            else:
+                seen_at = known[-1][0]
+            self._last_known_seen_at_by_ppid[ppid] = seen_at
+            self._last_known_state_by_ppid[ppid] = state
 
     @staticmethod
     def _parse_sticky_dict(raw: object) -> dict[str, datetime.datetime]:
@@ -692,6 +802,59 @@ class PodHomeDataUpdateCoordinator(DataUpdateCoordinator[dict[str, PodHomeCharge
         }
 
     @staticmethod
+    def _parse_energy_traces(raw: object) -> dict[str, _EnergyTrace]:
+        if not isinstance(raw, dict):
+            return {}
+        result: dict[str, _EnergyTrace] = {}
+        for ppid, value in raw.items():
+            if not isinstance(value, dict) or not isinstance(value.get("id"), str):
+                continue
+            entries = value.get("readings")
+            readings = [
+                (seen_at, float(entry[1]))
+                for entry in (entries if isinstance(entries, list) else [])
+                if isinstance(entry, list)
+                and len(entry) == 2
+                and isinstance(entry[1], (int, float))
+                and not isinstance(entry[1], bool)
+                and (seen_at := _parse_dt(entry[0])) is not None
+            ]
+            if readings:
+                result[ppid] = _EnergyTrace(value["id"], readings)
+        return result
+
+    @staticmethod
+    def _parse_charging_gaps(raw: object) -> dict[str, list[_ChargingGap]]:
+        if not isinstance(raw, dict):
+            return {}
+        result: dict[str, list[_ChargingGap]] = {}
+        def number(value: object) -> bool:
+            return isinstance(value, (int, float)) and not isinstance(value, bool)
+
+        for ppid, entries in raw.items():
+            gaps = [
+                _ChargingGap(
+                    entry["id"],
+                    start,
+                    end,
+                    float(entry["start_energy"]),
+                    float(entry["rate"]) if entry.get("rate") is not None else None,
+                    float(entry["step"]),
+                    float(entry["credited"]),
+                )
+                for entry in (entries if isinstance(entries, list) else [])
+                if isinstance(entry, dict)
+                and isinstance(entry.get("id"), str)
+                and all(number(entry.get(key)) for key in ("start_energy", "step", "credited"))
+                and (entry.get("rate") is None or (number(entry["rate"]) and entry["rate"] > 0))
+                and (start := _parse_dt(entry.get("start"))) is not None
+                and (end := _parse_dt(entry.get("end"))) is not None
+            ]
+            if gaps:
+                result[ppid] = gaps
+        return result
+
+    @staticmethod
     def _parse_transitions(raw: object) -> dict[str, list[tuple[datetime.datetime, str]]]:
         if not isinstance(raw, dict):
             return {}
@@ -748,12 +911,40 @@ class PodHomeDataUpdateCoordinator(DataUpdateCoordinator[dict[str, PodHomeCharge
                 p: [[seen_at.isoformat(), state] for seen_at, state in entries]
                 for p, entries in self._charging_state_transitions_by_ppid.items()
             },
-            "last_seen_at": {p: dt.isoformat() for p, dt in self._last_seen_at_by_ppid.items()},
+            "last_known_seen_at": {
+                p: dt.isoformat() for p, dt in self._last_known_seen_at_by_ppid.items()
+            },
+            "last_known_state": dict(self._last_known_state_by_ppid),
+            "last_charging_seen_at": {
+                p: dt.isoformat() for p, dt in self._last_charging_seen_at_by_ppid.items()
+            },
             "duration_snapshot": {
                 p: {"id": snap.session_id, "duration": snap.duration, "energy": snap.energy_total}
                 for p, snap in self._duration_snapshot_by_ppid.items()
             },
             "duration_unknown": dict(self._duration_unknown_by_ppid),
+            "energy_trace": {
+                p: {
+                    "id": trace.session_id,
+                    "readings": [[seen_at.isoformat(), kwh] for seen_at, kwh in trace.readings],
+                }
+                for p, trace in self._energy_trace_by_ppid.items()
+            },
+            "charging_gaps": {
+                p: [
+                    {
+                        "id": gap.session_id,
+                        "start": gap.start.isoformat(),
+                        "end": gap.end.isoformat(),
+                        "start_energy": gap.start_energy,
+                        "rate": gap.rate,
+                        "step": gap.step,
+                        "credited": gap.credited,
+                    }
+                    for gap in gaps
+                ]
+                for p, gaps in self._charging_gaps_by_ppid.items()
+            },
         }
 
     def _total_energy_state_for_storage(self) -> dict[str, Any]:
@@ -806,14 +997,13 @@ class PodHomeDataUpdateCoordinator(DataUpdateCoordinator[dict[str, PodHomeCharge
         """Await `coro`; on an API or connection error, log (deduped) and return {} instead of
         raising.
         Most endpoints here return a dict; a couple (e.g. GET /chargers/{ppid}/firmware) return
-        a bare list instead - `result or {}` only coerces a falsy result, a genuine list result
-        passes through unchanged. Does not catch PodPointMobileAuthError, which propagates to
-        _async_update_data.
+        a bare list instead, passed through unchanged even when empty. Does not catch
+        PodPointMobileAuthError, which propagates to _async_update_data.
         """
         try:
             result = await coro
             self._clear_warning(key)
-            return result or {}
+            return result if isinstance(result, list) else result or {}
         except _FETCH_ERRORS as exc:
             self._warn_once(key, f"{message}: {exc}")
             return {}
@@ -1012,12 +1202,24 @@ class PodHomeDataUpdateCoordinator(DataUpdateCoordinator[dict[str, PodHomeCharge
             unplugged_at=None,
         )
 
+    def _log_if_changed(self, key: str, value: Any, message: str, *args: Any) -> None:
+        """Debug-log `message` when `value` differs from the last value logged under `key`."""
+        if not _LOGGER.isEnabledFor(logging.DEBUG) or self._logged_by_key.get(key) == value:
+            return
+        self._logged_by_key[key] = value
+        _LOGGER.debug(message, *args)
+
     def _log_api3_session(self, ppid: str, entry: dict[str, Any]) -> None:
-        """Debug-log the api3 entry behind a charger's current charge whenever its id, end or
-        charging duration changes."""
+        """Debug-log the api3 entry behind a charger's current charge whenever its id, end,
+        energy or charging duration changes."""
         if not _LOGGER.isEnabledFor(logging.DEBUG):
             return
-        key = (entry.get("id"), entry.get("ends_at"), repr(entry.get("charging_duration")))
+        key = (
+            entry.get("id"),
+            entry.get("ends_at"),
+            entry.get("kwh_used"),
+            repr(entry.get("charging_duration")),
+        )
         if self._logged_api3_session_by_ppid.get(ppid) == key:
             return
         self._logged_api3_session_by_ppid[ppid] = key
@@ -1115,11 +1317,11 @@ class PodHomeDataUpdateCoordinator(DataUpdateCoordinator[dict[str, PodHomeCharge
                 for ppid in ppids
             )
         )
-        # connectivity-status-v2 is always dict-shaped on success; _safe_call's {} fallback
-        # on error is a dict too - _safe_call's return type is only a union because it's
-        # shared with list-returning endpoints elsewhere, not because this call can produce
-        # one.
-        return dict(zip(ppids, cast("list[dict[str, Any]]", connectivity_results)))
+        # A non-dict response reads as no connectivity data this poll.
+        return {
+            ppid: result if isinstance(result, dict) else {}
+            for ppid, result in zip(ppids, connectivity_results)
+        }
 
     async def _async_preflight_connectivity_and_vehicles(
         self, chargers_raw: list[dict[str, Any]], now: datetime.datetime
@@ -1147,7 +1349,7 @@ class PodHomeDataUpdateCoordinator(DataUpdateCoordinator[dict[str, PodHomeCharge
             zip(preflight_calls.keys(), await asyncio.gather(*preflight_calls.values()))
         )
         vehicles_raw = preflight_results.get("vehicles")
-        if vehicles_raw:
+        if isinstance(vehicles_raw, list):
             self._vehicle_by_ppid = self._vehicle_per_ppid(vehicles_raw)
 
         return connectivity_by_ppid, any_charging_this_poll
@@ -1477,7 +1679,7 @@ class PodHomeDataUpdateCoordinator(DataUpdateCoordinator[dict[str, PodHomeCharge
                 self._manual_schedules_fetched_at[ppid] = now
 
         delegated_control_raw = results.get("delegated_control")
-        if delegated_control_raw:
+        if isinstance(delegated_control_raw, dict) and delegated_control_raw:
             status_effective_from = _parse_dt(delegated_control_raw.get("statusEffectiveFrom"))
             if status_effective_from:
                 self._status_effective_from_by_ppid[ppid] = status_effective_from
@@ -1488,8 +1690,8 @@ class PodHomeDataUpdateCoordinator(DataUpdateCoordinator[dict[str, PodHomeCharge
     ) -> bool:
         """Records (lastSeenAt, chargingState) whenever chargingState differs from the last
         recorded entry - anchored on the charger's own lastSeenAt, not our poll time
-        (chargingState has no timestamp of its own). Feeds _confirmed_override_events()/
-        _effective_now() below. Returns whether a transition was recorded."""
+        (chargingState has no timestamp of its own). Feeds _confirmed_override_events() and
+        _last_charging_check_in() below. Returns whether a transition was recorded."""
         if charging_state is None or last_seen_at is None:
             return False
         transitions = self._charging_state_transitions_by_ppid.setdefault(ppid, [])
@@ -1503,10 +1705,7 @@ class PodHomeDataUpdateCoordinator(DataUpdateCoordinator[dict[str, PodHomeCharge
 
     @staticmethod
     def _has_confirmed_energy(current_charge: PodHomeCharge) -> bool:
-        """Real, measured proof this session has delivered at least some energy - energy_total
-        (api3's kwh_used) is a direct measurement: if it's grown, power definitely flowed.
-        Session-wide, not per-window - a rare multi-window single session would have a later
-        window inherit an earlier one's confirmation, accepted rather than solved here."""
+        """Whether api3 reports any energy delivered in this session."""
         return current_charge.energy_total is not None and current_charge.energy_total > 0
 
     def _confirmed_override_events(
@@ -1521,8 +1720,8 @@ class PodHomeDataUpdateCoordinator(DataUpdateCoordinator[dict[str, PodHomeCharge
         already existed before this session began (requestedAt < session_start - e.g. Always On
         surviving a cable unplug/replug) is trusted from session_start directly, same reasoning
         as a long-standing schedule. Each event's own end is left untouched - already correctly
-        bounded by the existing interval-clipping, and covered by _effective_now() below for the
-        cases (early stop, cancellation lag) where it needs to be."""
+        bounded by the existing interval-clipping, and by _last_charging_check_in() below for an
+        early stop or cancellation lag."""
         transitions = self._charging_state_transitions_by_ppid.get(ppid, [])
         confirmed: list[tuple[datetime.datetime, datetime.datetime, str]] = []
         for start, end, summary in override_events:
@@ -1550,17 +1749,28 @@ class PodHomeDataUpdateCoordinator(DataUpdateCoordinator[dict[str, PodHomeCharge
                 confirmed.append((confirmed_start, end, summary))
         return confirmed
 
-    def _effective_now(self, ppid: str, now: datetime.datetime) -> datetime.datetime:
-        """Caps `now` back to the last confirmed moment charging was actually observed, if the
-        charger's most recently known chargingState isn't Charging - so duration stops
-        accumulating once charging has genuinely stopped (the vehicle finishing, or the charger
-        not yet having caught up with a cancellation), rather than continuing for as long as a
-        schedule window or override nominally stays open. Applies uniformly to schedule and
-        override events alike - tracks whether the vehicle is still drawing power."""
+    def _last_charging_check_in(
+        self, ppid: str, session_start: datetime.datetime
+    ) -> datetime.datetime | None:
+        """The end of the countable charging time: the latest check-in that saw Charging in
+        this session, or None when none has."""
+        seen_at = self._last_charging_seen_at_by_ppid.get(ppid)
         transitions = self._charging_state_transitions_by_ppid.get(ppid, [])
-        if transitions and transitions[-1][1] != CHARGING_STATE_CHARGING:
-            return transitions[-1][0]
-        return now
+        started = [ts for ts, state in transitions if state == CHARGING_STATE_CHARGING]
+        candidates = [ts for ts in (seen_at, started[-1] if started else None) if ts is not None]
+        if not candidates or max(candidates) < session_start:
+            return None
+        return max(candidates)
+
+    def _in_check_in_gap(self, ppid: str, now: datetime.datetime) -> bool:
+        """Whether the charger was last seen Charging and has missed more than one check-in
+        since."""
+        seen_at = self._last_known_seen_at_by_ppid.get(ppid)
+        return (
+            seen_at is not None
+            and self._last_known_state_by_ppid.get(ppid) == CHARGING_STATE_CHARGING
+            and now - seen_at > MISSED_CHECK_IN_TOLERANCE
+        )
 
     def _resolve_schedule_events(
         self,
@@ -1622,42 +1832,92 @@ class PodHomeDataUpdateCoordinator(DataUpdateCoordinator[dict[str, PodHomeCharge
             # signal that's momentarily unavailable THIS poll, a different situation from "no
             # energy has been confirmed yet" (energy_total is monotonic, so once confirmed it
             # stays confirmed - this branch only ever applies before the very first confirmation).
+            self._log_duration_path(ppid, current_charge, "unknown: no energy confirmed yet")
             return None
         unknown_session = self._duration_unknown_by_ppid.get(ppid)
         if unknown_session == current_charge.id:
+            self._log_duration_path(ppid, current_charge, "unknown: marked after a check-in gap")
             return None
         if unknown_session is not None:
             del self._duration_unknown_by_ppid[ppid]
+        if self._in_check_in_gap(ppid, now):
+            self._log_duration_path(
+                ppid, current_charge, "unknown: charger missed check-ins while charging"
+            )
+            return None
         override_state = self._charge_override_by_ppid.get(ppid)
         override_events = self._confirmed_override_events(
             ppid,
             override_state.override_events if override_state else [],
             session_start,
         )
-        effective_now = self._effective_now(ppid, now)
-        charging_seconds = current_charging_seconds(
-            schedule_events, session_start, effective_now,
-            override_events=override_events,
-        )
-        if charging_seconds is not None:
-            return charging_seconds
+        charging_until = self._last_charging_check_in(ppid, session_start)
+        if charging_until is not None:
+            counted_until = min(charging_until, now)
+            charging_seconds = current_charging_seconds(
+                schedule_events, session_start, counted_until, override_events=override_events,
+            )
+            if charging_seconds is not None:
+                self._log_duration_path(ppid, current_charge, "schedule/override")
+                unproven = sum(
+                    max(
+                        (
+                            current_charging_seconds(
+                                schedule_events, gap.start, min(gap.end, counted_until),
+                                override_events=override_events,
+                            )
+                            or 0
+                        )
+                        - gap.credited,
+                        0.0,
+                    )
+                    for gap in self._charging_gaps_by_ppid.get(ppid, [])
+                    if gap.session_id == current_charge.id and gap.start < counted_until
+                )
+                return max(charging_seconds - int(unproven), 0)
         snapshot = self._duration_snapshot_by_ppid.get(ppid)
         if snapshot is not None and not self._energy_delivered_since_snapshot(
             ppid, current_charge
         ):
+            self._log_duration_path(ppid, current_charge, "saved snapshot")
             return snapshot.duration
+        if charging_until is None:
+            self._log_duration_path(ppid, current_charge, "unknown: no Charging check-in seen")
+            return None
         # current_charging_seconds() only returns None when schedule_events is None AND
         # override_events is empty, so override_events is empty here too -
         # session_has_schedule alone decides freeze vs. fallback below.
         if not session_has_schedule:
             # Duration stays unknown when nothing has ever been available to refine against.
+            self._log_duration_path(
+                ppid, current_charge, "unknown: no schedule ever fetched for this session"
+            )
             return None
         previous_charger = self.data.get(ppid) if self.data else None
         previous_charge = previous_charger.current_charge if previous_charger else None
         if previous_charge is not None and previous_charge.id == current_charge.id:
+            self._log_duration_path(
+                ppid, current_charge,
+                "previous poll's value" if previous_charge.duration is not None
+                else "unknown: previous poll's value was unknown",
+            )
             return previous_charge.duration
         # First poll of this session with no refinement yet - unknown.
+        self._log_duration_path(
+            ppid, current_charge,
+            "unknown: no schedule or override this poll, energy since the snapshot, "
+            "no previous poll of this session",
+        )
         return None
+
+    def _log_duration_path(self, ppid: str, current_charge: PodHomeCharge, path: str) -> None:
+        """Debug-log which path decided the live charge duration, whenever it changes."""
+        self._log_if_changed(
+            f"duration_path:{ppid}",
+            (current_charge.id, path),
+            "Charge duration for %s session %s: %s (energy=%s)",
+            ppid, current_charge.id, path, current_charge.energy_total,
+        )
 
     def _current_charge_duration(
         self,
@@ -1770,7 +2030,15 @@ class PodHomeDataUpdateCoordinator(DataUpdateCoordinator[dict[str, PodHomeCharge
             )
             smart_schedule_raw = {}
         smart_schedule_windows = self._parse_smart_schedule(smart_schedule_raw)
-        if preferences_raw:
+        if delegated_control_status == DELEGATED_CONTROL_ACTIVE:
+            windows = [
+                (w.type, w.from_timestamp or w.timestamp, w.to_timestamp)
+                for w in smart_schedule_windows or []
+            ]
+            self._log_if_changed(
+                f"smart_schedule:{ppid}", windows, "Smart schedule for %s: %s", ppid, windows
+            )
+        if isinstance(preferences_raw, dict) and preferences_raw:
             self._max_price_by_ppid[ppid] = preferences_raw.get("maxPrice")
         # Only overwrite on a genuine list response (a failed fetch falls back to {} via
         # _safe_call, not a list) - leaves the last known boost end time in place.
@@ -1782,7 +2050,7 @@ class PodHomeDataUpdateCoordinator(DataUpdateCoordinator[dict[str, PodHomeCharge
             )
         # remote_lock_raw is {"offMode": bool | None} - a genuine `null` (this charger model
         # doesn't support Remote Lock) is still a successful fetch.
-        if remote_lock_raw:
+        if isinstance(remote_lock_raw, dict) and remote_lock_raw:
             self._remote_lock_off_mode_by_ppid[ppid] = remote_lock_raw.get("offMode")
             self._remote_lock_fetched_at[ppid] = now
 
@@ -1853,7 +2121,8 @@ class PodHomeDataUpdateCoordinator(DataUpdateCoordinator[dict[str, PodHomeCharge
         last_seen_at = _parse_dt(status.get("lastSeenAt"))
         latest_charge = self._latest_charge_by_ppid.get(ppid)
 
-        self._check_restart_gap(ppid, charging_state, last_seen_at)
+        self._record_check_in(ppid, charging_state, last_seen_at)
+        self._record_energy(ppid, charging_state, last_seen_at)
         if last_seen_at is not None:
             if last_seen_at != self._last_seen_at_by_ppid.get(ppid):
                 _LOGGER.debug("Check-in for %s at %s: %s", ppid, last_seen_at, charging_state)
@@ -1863,6 +2132,7 @@ class PodHomeDataUpdateCoordinator(DataUpdateCoordinator[dict[str, PodHomeCharge
             ppid, now, tz, delegated_control_status, smart_schedule_windows
         )
         self._log_duration_lost(ppid, current_charge)
+        self._log_charge_shown(ppid, current_charge, latest_charge)
         override_state = self._charge_override_by_ppid.get(ppid)
 
         return PodHomeCharger(
@@ -1903,6 +2173,22 @@ class PodHomeDataUpdateCoordinator(DataUpdateCoordinator[dict[str, PodHomeCharge
             override_requested_at=override_state.requested_at if override_state else None,
         )
 
+    def _log_charge_shown(
+        self, ppid: str, current: PodHomeCharge | None, latest: PodHomeCharge | None
+    ) -> None:
+        """Debug-log which session the Charge sensors show, whenever it or its duration
+        changes."""
+        shown = select_last_charge(current, latest)
+        if shown is None:
+            return
+        source = "live" if shown is current else "finished"
+        self._log_if_changed(
+            f"charge_shown:{ppid}",
+            (source, shown.id, shown.duration is None),
+            "Charge sensors for %s show the %s session %s: duration=%s energy=%s",
+            ppid, source, shown.id, shown.duration, shown.energy_total,
+        )
+
     def _log_duration_lost(self, ppid: str, current: PodHomeCharge | None) -> None:
         """Debug-log a session whose charge duration was known last poll and isn't now."""
         previous_charger = self.data.get(ppid) if self.data else None
@@ -1928,44 +2214,173 @@ class PodHomeDataUpdateCoordinator(DataUpdateCoordinator[dict[str, PodHomeCharge
             self._duration_unknown_by_ppid.get(ppid) == current.id,
         )
 
-    def _check_restart_gap(
+    def _record_check_in(
         self, ppid: str, charging_state: str | None, last_seen_at: datetime.datetime | None
     ) -> None:
-        """On a charger's first poll after a restart, mark its open session's duration unknown
-        if charging stopped while check-ins went unread: a gap of more than one check-in, not
-        charging now, and more energy delivered than at the last saved duration."""
-        restored = self._restored_last_seen_at_by_ppid.get(ppid)
-        if (
-            restored is None
-            or last_seen_at is None
-            or charging_state is None
-            or not self._api3_charges_fetched
-        ):
+        """Record a check-in with a known chargingState, checking any gap since the previous
+        one on a poll whose api3 charges fetch succeeded."""
+        if charging_state in (None, CHARGING_STATE_UNKNOWN) or last_seen_at is None:
             return
-        del self._restored_last_seen_at_by_ppid[ppid]
+        previous_seen_at = self._last_known_seen_at_by_ppid.get(ppid)
+        previous_state = self._last_known_state_by_ppid.get(ppid)
+        gap = self._pending_gap_by_ppid.pop(ppid, None)
+        if (
+            gap is None
+            and previous_seen_at is not None
+            and previous_state is not None
+            and last_seen_at - previous_seen_at > MISSED_CHECK_IN_TOLERANCE
+        ):
+            gap = (previous_seen_at, previous_state)
+        if gap is not None:
+            if self._api3_charges_ok and self._api3_charges_fetched:
+                self._check_check_in_gap(ppid, gap, charging_state, last_seen_at)
+            else:
+                self._pending_gap_by_ppid[ppid] = gap
+        self._last_known_seen_at_by_ppid[ppid] = last_seen_at
+        self._last_known_state_by_ppid[ppid] = charging_state
+        if charging_state == CHARGING_STATE_CHARGING:
+            self._last_charging_seen_at_by_ppid[ppid] = last_seen_at
+
+    def _check_check_in_gap(
+        self,
+        ppid: str,
+        before: tuple[datetime.datetime, str],
+        charging_state: str,
+        last_seen_at: datetime.datetime,
+    ) -> None:
+        """Handle a gap of missed check-ins that may hide charging time. Charging on both sides,
+        it's recorded to count only the charging its energy proves. Otherwise the open session's
+        duration is marked unknown if it was charging before the gap, or it isn't now and energy
+        was delivered since the last saved duration."""
         current = self._current_charge_by_ppid.get(ppid)
-        if (
-            current is None
-            or current.ended_at is not None
-            or not current.energy_total
-            or charging_state == CHARGING_STATE_CHARGING
-            or last_seen_at - restored <= CHECK_IN_GAP_TOLERANCE
+        if current is None or current.ended_at is not None or not current.energy_total:
+            return
+        before_seen_at, before_state = before
+        if before_state != CHARGING_STATE_CHARGING and (
+            charging_state == CHARGING_STATE_CHARGING
+            or not self._energy_delivered_since_snapshot(ppid, current)
         ):
             return
-        if not self._energy_delivered_since_snapshot(ppid, current):
+        if before_state == charging_state == CHARGING_STATE_CHARGING:
+            gap = self._charging_gap(ppid, current, before_seen_at, last_seen_at)
+            self._charging_gaps_by_ppid.setdefault(ppid, []).append(gap)
+            _LOGGER.debug(
+                "Check-in gap for %s: session %s charging from %s to %s, rate %s kWh/s, "
+                "step %.1f kWh",
+                ppid, current.id, gap.start, gap.end, gap.rate, gap.step,
+            )
             return
         self._duration_unknown_by_ppid[ppid] = current.id
+        _LOGGER.debug(
+            "Check-in gap for %s: session %s duration marked unknown - %s at %s, %s at %s, "
+            "energy %s against snapshot %s",
+            ppid,
+            current.id,
+            before_state,
+            before_seen_at,
+            charging_state,
+            last_seen_at,
+            current.energy_total,
+            self._duration_snapshot_by_ppid.get(ppid),
+        )
 
     def _energy_delivered_since_snapshot(self, ppid: str, current: PodHomeCharge) -> bool:
         """Whether this session has delivered energy since its saved duration snapshot, or
-        there's no snapshot of it to compare with."""
+        there's no snapshot of it to compare with. A rise no bigger than the session's latest
+        energy step is a late update for charging already counted."""
         snapshot = self._duration_snapshot_by_ppid.get(ppid)
-        return (
+        if (
             snapshot is None
             or snapshot.session_id != current.id
             or snapshot.energy_total is None
             or current.energy_total is None
-            or current.energy_total > snapshot.energy_total
+        ):
+            return True
+        trace = self._energy_trace_by_ppid.get(ppid)
+        allowance = (
+            _energy_step(trace.readings)
+            if trace is not None and trace.session_id == current.id
+            else 0.0
+        )
+        return current.energy_total > snapshot.energy_total + allowance + ENERGY_EPSILON
+
+    def _record_energy(
+        self, ppid: str, charging_state: str | None, last_seen_at: datetime.datetime | None
+    ) -> None:
+        """At a new Charging check-in, record the open session's energy and update the charging
+        its gaps have proven. Skipped while a gap awaits checking, so the trace ends before it,
+        and when this poll's api3 charges fetch failed."""
+        current = self._current_charge_by_ppid.get(ppid)
+        if (
+            charging_state != CHARGING_STATE_CHARGING
+            or last_seen_at is None
+            or not self._api3_charges_ok
+            or ppid in self._pending_gap_by_ppid
+            or current is None
+            or current.ended_at is not None
+            or current.energy_total is None
+        ):
+            return
+        trace = self._energy_trace_by_ppid.get(ppid)
+        if trace is None or trace.session_id != current.id:
+            trace = _EnergyTrace(current.id, [])
+            self._charging_gaps_by_ppid.pop(ppid, None)
+        if trace.readings and last_seen_at <= trace.readings[-1][0]:
+            return
+        readings = [
+            reading
+            for reading in trace.readings
+            if reading[0] >= last_seen_at - ENERGY_TRACE_WINDOW
+        ] + [(last_seen_at, current.energy_total)]
+        self._energy_trace_by_ppid[ppid] = _EnergyTrace(current.id, readings)
+        for gap in self._charging_gaps_by_ppid.get(ppid, []):
+            if last_seen_at <= gap.end + MISSED_CHECK_IN_TOLERANCE:
+                self._credit_gap(ppid, gap, last_seen_at, current.energy_total)
+
+    def _charging_gap(
+        self,
+        ppid: str,
+        current: PodHomeCharge,
+        start: datetime.datetime,
+        end: datetime.datetime,
+    ) -> _ChargingGap:
+        """A gap starting at the session's last energy reading if that's earlier. Without a
+        measurable rate, it credits nothing."""
+        trace = self._energy_trace_by_ppid.get(ppid)
+        if trace is None or trace.session_id != current.id or not trace.readings:
+            return _ChargingGap(current.id, start, end, 0.0, None, 0.0, 0.0)
+        reading_at, energy = trace.readings[-1]
+        return _ChargingGap(
+            current.id,
+            min(start, reading_at),
+            end,
+            energy,
+            _energy_rate(trace.readings),
+            _energy_step(trace.readings),
+            0.0,
+        )
+
+    def _credit_gap(
+        self,
+        ppid: str,
+        gap: _ChargingGap,
+        seen_at: datetime.datetime,
+        energy: float,
+    ) -> None:
+        """Raise the gap's credited time to what the energy since its start proves: the energy,
+        less one step that may predate the gap and the charging since its end at the recent
+        rate, delivered at that rate."""
+        if gap.rate is None:
+            return
+        after_gap = (seen_at - gap.end).total_seconds()
+        proven = (energy - gap.start_energy - gap.step) / gap.rate - after_gap
+        gap_seconds = (gap.end - gap.start).total_seconds()
+        gap.credited = max(gap.credited, min(max(proven, 0.0), gap_seconds))
+        self._log_if_changed(
+            f"gap_credit:{ppid}",
+            (gap.start, gap.credited),
+            "Check-in gap for %s from %s to %s: %ds of %ds proven charging",
+            ppid, gap.start, gap.end, gap.credited, gap_seconds,
         )
 
     def _track_plug_in(
