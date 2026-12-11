@@ -224,7 +224,7 @@ async def test_charge_mode_without_a_charger(hass: HomeAssistant) -> None:
 
 
 async def test_charge_mode_reports_a_connection_failure(hass: HomeAssistant) -> None:
-    from podpoint_mobile_api import PodPointMobileConnectionError
+    from custom_components.pod_home.podpoint_mobile_api import PodPointMobileConnectionError
 
     coordinator = make_coordinator(
         hass, {PPID: make_charger(delegated_control_status="INACTIVE", always_on_active=False)}

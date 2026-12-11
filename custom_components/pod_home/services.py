@@ -16,7 +16,7 @@ import probatio as vol
 from homeassistant.core import HomeAssistant, ServiceCall
 from homeassistant.helpers import config_validation as cv, device_registry as dr
 from homeassistant.util import dt as dt_util
-from podpoint_mobile_api import PodPointMobileError
+from .podpoint_mobile_api import PodPointMobileError
 
 from .const import DOMAIN
 from .coordinator import PodHomeCharger, PodHomeDataUpdateCoordinator

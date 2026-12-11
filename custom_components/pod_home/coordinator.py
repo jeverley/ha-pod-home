@@ -15,7 +15,7 @@ from homeassistant.helpers import device_registry as dr
 from homeassistant.helpers.storage import Store
 from homeassistant.helpers.update_coordinator import DataUpdateCoordinator, UpdateFailed
 from homeassistant.util import dt as dt_util
-from podpoint_mobile_api import (
+from .podpoint_mobile_api import (
     PodPointMobileApiClient,
     PodPointMobileApiError,
     PodPointMobileAuthError,
@@ -514,7 +514,7 @@ class PodHomeDataUpdateCoordinator(DataUpdateCoordinator[dict[str, PodHomeCharge
         api: PodPointMobileApiClient,
         *,
         email: str,
-        password: str,
+        password: str | None,
     ) -> None:
         super().__init__(
             hass,
@@ -1087,6 +1087,12 @@ class PodHomeDataUpdateCoordinator(DataUpdateCoordinator[dict[str, PodHomeCharge
         """Refresh api3's user_id and ppid->pod_id mapping. Non-fatal throughout: a failure means
         current_charge stays unavailable this poll. Doesn't stamp _api3_account_fetched_at
         unless both calls succeed, so a partial failure gets retried next poll."""
+        if self._password is None:
+            self._warn_once(
+                "api3_session",
+                "No password saved, so the live charge in progress isn't available (non-fatal)",
+            )
+            return
         try:
             session_resp = await self.api.async_create_api3_session(self._email, self._password)
         except _FETCH_ERRORS as exc:

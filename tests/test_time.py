@@ -144,7 +144,7 @@ async def test_ready_by_set_value_without_a_vehicle_raises(hass: HomeAssistant) 
 
 
 async def test_ready_by_set_value_reports_a_connection_failure(hass: HomeAssistant) -> None:
-    from podpoint_mobile_api import PodPointMobileConnectionError
+    from custom_components.pod_home.podpoint_mobile_api import PodPointMobileConnectionError
 
     vehicle = make_vehicle(id="v1", intent_charge_kwh=42.0)
     coordinator = make_coordinator(hass, {PPID: make_charger(vehicle=vehicle)})

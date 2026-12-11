@@ -20,7 +20,7 @@ from custom_components.pod_home.coordinator import (
     PodHomeTariffWindow,
     PodHomeVehicle,
 )
-from podpoint_mobile_api import PodPointMobileApiClient
+from custom_components.pod_home.podpoint_mobile_api import PodPointMobileApiClient
 
 UTC = datetime.timezone.utc
 LONDON = ZoneInfo("Europe/London")

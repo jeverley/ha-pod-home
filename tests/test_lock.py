@@ -9,7 +9,7 @@ from homeassistant.core import HomeAssistant
 from homeassistant.exceptions import HomeAssistantError
 
 import custom_components.pod_home.lock as lock
-from podpoint_mobile_api import PodPointMobileApiError
+from custom_components.pod_home.podpoint_mobile_api import PodPointMobileApiError
 from tests._fixtures import PPID, make_charger, make_coordinator
 
 pytestmark = pytest.mark.asyncio
@@ -110,7 +110,7 @@ async def test_remote_lock_unique_id(hass: HomeAssistant) -> None:
 
 
 async def test_async_lock_reports_a_connection_failure(hass: HomeAssistant) -> None:
-    from podpoint_mobile_api import PodPointMobileConnectionError
+    from custom_components.pod_home.podpoint_mobile_api import PodPointMobileConnectionError
 
     coordinator = make_coordinator(hass, {PPID: make_charger()})
     coordinator.api.async_set_remote_lock.side_effect = PodPointMobileConnectionError("timed out")

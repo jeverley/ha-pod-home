@@ -7,7 +7,7 @@ from homeassistant.components.number import NumberDeviceClass, NumberEntity
 from homeassistant.const import PERCENTAGE, EntityCategory
 from homeassistant.core import HomeAssistant
 from homeassistant.helpers.entity_platform import AddEntitiesCallback
-from podpoint_mobile_api import PodPointMobileError
+from .podpoint_mobile_api import PodPointMobileError
 
 from .const import DOMAIN
 from .entity import (

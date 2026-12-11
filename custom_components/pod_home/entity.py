@@ -8,7 +8,7 @@ from homeassistant.const import UnitOfLength
 from homeassistant.helpers.device_registry import DeviceInfo
 from homeassistant.helpers.entity_platform import AddEntitiesCallback
 from homeassistant.helpers.update_coordinator import CoordinatorEntity
-from podpoint_mobile_api import (
+from .podpoint_mobile_api import (
     PodPointMobileAuthError,
     PodPointMobileConnectionError,
     PodPointMobileError,

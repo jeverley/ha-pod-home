@@ -12,6 +12,8 @@ MANUFACTURER = "Pod Point"
 
 CONF_EMAIL = "email"
 CONF_PASSWORD = "password"
+# Tokens from an SMS sign-in at setup; moved into the auth-token Store when the entry loads.
+CONF_TOKENS = "tokens"
 
 # Firebase refresh-token Store (see __init__.py's async_setup_entry) - one per config entry,
 # shared with config_flow.py, which must clear it on a successful reauth: a stale refresh token

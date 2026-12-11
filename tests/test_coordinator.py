@@ -31,7 +31,7 @@ from custom_components.pod_home.coordinator import (
     _ChargingGap,
     _EnergyTrace,
 )
-from podpoint_mobile_api import (
+from custom_components.pod_home.podpoint_mobile_api import (
     PodPointMobileApiClient,
     PodPointMobileApiError,
     PodPointMobileAuthError,

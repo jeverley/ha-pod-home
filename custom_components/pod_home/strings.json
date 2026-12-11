@@ -103,42 +103,67 @@
     "step": {
       "user": {
         "title": "Connect to Pod Home",
-        "description": "Enter the email and password you use to sign in to the Pod Home app.",
+        "description": "Enter the email you use for the Pod Home app. Enter your password too, or leave it blank and Pod Point will email you a sign-in link.",
         "data": {
           "email": "Email",
           "password": "Password"
         },
         "data_description": {
           "email": "The email address you use to sign in to the Pod Home app.",
-          "password": "The password for that account."
+          "password": "Leave blank to sign in with a link Pod Point emails you instead."
+        }
+      },
+      "email_link": {
+        "title": "Paste the sign-in link",
+        "description": "Pod Point has emailed a sign-in link to {email}. In that email, press and hold the sign-in button or link, copy the link and paste it here. Don't tap it, or the Pod Home app will use it up.",
+        "data": {
+          "link": "Sign-in link"
+        },
+        "data_description": {
+          "link": "The link copied from Pod Point's sign-in email."
+        }
+      },
+      "sms_code": {
+        "title": "Enter the SMS code",
+        "description": "Pod Point has sent a sign-in code by SMS to {phone}.",
+        "data": {
+          "code": "Code"
+        },
+        "data_description": {
+          "code": "The code from the SMS."
         }
       },
       "reauth_confirm": {
         "title": "Reconnect to Pod Home",
-        "description": "Your Pod Home sign-in needs to be renewed. Enter your current password.",
+        "description": "Your Pod Home sign-in needs to be renewed. Enter your current password, or leave it blank and Pod Point will email you a sign-in link. If your account has two-step verification, Pod Point will text you a code next.",
         "data": {
           "password": "Password"
         },
         "data_description": {
-          "password": "The current password for your Pod Home account."
+          "password": "The current password for your Pod Home account. Leave blank to sign in with an emailed link."
         }
       },
       "reconfigure": {
         "title": "Update Pod Home sign-in",
-        "description": "Change the email or password for this Pod Home account.",
+        "description": "Change the email or password for this Pod Home account. Leave the password blank to sign in with an emailed link.",
         "data": {
           "email": "Email",
           "password": "Password"
         },
         "data_description": {
           "email": "The email address you use to sign in to the Pod Home app.",
-          "password": "The password for that account."
+          "password": "Leave blank to sign in with a link Pod Point emails you instead."
         }
       }
     },
     "error": {
       "cannot_connect": "Couldn't reach Pod Point. Check your connection and try again.",
-      "invalid_auth": "Sign-in failed. Check your email and password."
+      "invalid_auth": "Sign-in failed. Check your email and password, or leave the password blank to sign in with an emailed link.",
+      "invalid_code": "That code didn't work. Check it and try again.",
+      "invalid_link": "That link didn't work. It may have expired or already been used. Start again to get a new one.",
+      "link_not_sent": "Pod Point wouldn't send a sign-in link. With debug logging on, the log shows the reason.",
+      "mfa_unsupported": "This account's two-step verification doesn't use SMS, which isn't supported.",
+      "sms_not_sent": "Pod Point wouldn't send the SMS code. With debug logging on, the log shows the reason."
     },
     "abort": {
       "already_configured": "This Pod Home account is already configured.",

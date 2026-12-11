@@ -218,7 +218,7 @@ async def test_press_without_a_charger_raises(
 async def test_press_reports_a_connection_failure(
     hass: HomeAssistant, cls: type, api_method: str
 ) -> None:
-    from podpoint_mobile_api import PodPointMobileConnectionError
+    from custom_components.pod_home.podpoint_mobile_api import PodPointMobileConnectionError
 
     coordinator = make_coordinator(hass, {PPID: make_charger()})
     getattr(coordinator.api, api_method).side_effect = PodPointMobileConnectionError("timed out")

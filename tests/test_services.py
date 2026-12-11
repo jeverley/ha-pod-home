@@ -14,7 +14,7 @@ from homeassistant.exceptions import HomeAssistantError, ServiceValidationError
 from homeassistant.helpers import device_registry as dr
 
 from custom_components.pod_home.const import DOMAIN
-from podpoint_mobile_api import (
+from custom_components.pod_home.podpoint_mobile_api import (
     PodPointMobileApiError,
     PodPointMobileAuthError,
     PodPointMobileConnectionError,
@@ -280,7 +280,7 @@ async def test_device_of_another_integration_is_rejected(hass: HomeAssistant) ->
 
 
 async def test_cancel_boost_reports_a_connection_failure(hass: HomeAssistant) -> None:
-    from podpoint_mobile_api import PodPointMobileConnectionError
+    from custom_components.pod_home.podpoint_mobile_api import PodPointMobileConnectionError
 
     coordinator, device_id = await _setup(
         hass, charging_state="Charging", boost_end_at=datetime.datetime(2099, 1, 1, tzinfo=datetime.timezone.utc)

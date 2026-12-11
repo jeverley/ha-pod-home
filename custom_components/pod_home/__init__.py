@@ -14,12 +14,13 @@ from homeassistant.helpers.aiohttp_client import async_get_clientsession
 from homeassistant.helpers.event import async_call_later
 from homeassistant.helpers.storage import Store
 from homeassistant.helpers.typing import ConfigType
-from podpoint_mobile_api import PodPointMobileApiClient, PodPointMobileAuth
+from .podpoint_mobile_api import PodPointMobileApiClient, PodPointMobileAuth
 
 from .const import (
     AUTH_STORAGE_VERSION,
     CONF_EMAIL,
     CONF_PASSWORD,
+    CONF_TOKENS,
     DOMAIN,
     STICKY_STATE_STORAGE_VERSION,
     auth_store_key,
@@ -63,7 +64,7 @@ class _AuthTokenSaver:
         hass: HomeAssistant,
         auth_store: Store[dict[str, Any]],
         entry: PodHomeConfigEntry,
-        signed_in_password: str,
+        signed_in_password: str | None,
     ) -> None:
         self._hass = hass
         self._auth_store = auth_store
@@ -104,28 +105,35 @@ async def async_setup_entry(hass: HomeAssistant, entry: PodHomeConfigEntry) -> b
     auth_store: Store[dict[str, Any]] = Store(
         hass, AUTH_STORAGE_VERSION, auth_store_key(entry.entry_id)
     )
-    try:
-        auth_data = await auth_store.async_load()
-    except Exception:  # noqa: BLE001 - a corrupt/unreadable store file must not block setup
-        _LOGGER.warning("Couldn't load saved auth tokens, signing in fresh", exc_info=True)
-        auth_data = None
+    if CONF_TOKENS in entry.data:
+        auth_data = entry.data[CONF_TOKENS]
+        await auth_store.async_save(auth_data)
+        hass.config_entries.async_update_entry(
+            entry, data={k: v for k, v in entry.data.items() if k != CONF_TOKENS}
+        )
+    else:
+        try:
+            auth_data = await auth_store.async_load()
+        except Exception:  # noqa: BLE001 - a corrupt/unreadable store file must not block setup
+            _LOGGER.warning("Couldn't load saved auth tokens, signing in fresh", exc_info=True)
+            auth_data = None
 
     # Captured now; compared against entry.data live at write time to detect a reauth that
     # changed the password mid-flight.
-    signed_in_password = entry.data[CONF_PASSWORD]
+    signed_in_password = entry.data.get(CONF_PASSWORD)
 
     token_saver = _AuthTokenSaver(hass, auth_store, entry, signed_in_password)
     auth = PodPointMobileAuth(
         session,
         entry.data[CONF_EMAIL],
-        entry.data[CONF_PASSWORD],
+        signed_in_password,
         on_token_change=token_saver.save,
     )
     auth.import_tokens(auth_data)
     api = PodPointMobileApiClient(session, auth)
 
     coordinator = PodHomeDataUpdateCoordinator(
-        hass, entry, api, email=entry.data[CONF_EMAIL], password=entry.data[CONF_PASSWORD]
+        hass, entry, api, email=entry.data[CONF_EMAIL], password=signed_in_password
     )
     await coordinator.async_load_sticky_state()
     await coordinator.async_config_entry_first_refresh()

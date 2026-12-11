@@ -3,8 +3,5 @@
 # registers the plugin for the whole suite - see CLAUDE.md's Verification section).
 pytest-homeassistant-custom-component
 
-# Same pin as manifest.json's requirements.
-podpoint-mobile-api==0.1.0
-
 # Used by `mypy --strict custom_components/pod_home/` (own CI job, see .github/workflows/test.yml).
 mypy

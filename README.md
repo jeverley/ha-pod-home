@@ -10,7 +10,8 @@ official **Pod Home** app.
 ## Requirements
 
 - Home Assistant 2026.10 or later.
-- The email and password you use to sign in to the Pod Home app.
+- The email for your Pod Point account, and either its password or access to its inbox. With a
+  password and two-step verification turned on, you'll also need your phone.
 - At least one Pod Point charger on that account.
 
 ## Supported devices
@@ -37,7 +38,15 @@ then restart Home Assistant. No separate package install is needed.
 ## Setting up
 
 Settings → Devices & services → Add integration → **Pod Home**, then enter your Pod Home email
-and password.
+and password. If your account has two-step verification turned on, Pod Point texts you a code to
+enter on the next screen.
+
+Or leave the password blank, and Pod Point emails you a sign-in link. In that email, press and
+hold the sign-in button, copy the link and paste it into Home Assistant. Don't tap it, or the Pod
+Home app uses it up. Without a saved password, the live energy and duration of a charge in
+progress aren't available; the charge's figures still arrive once it ends.
+
+Two-step verification and email-link sign-in are new and not yet confirmed working.
 
 To change the email or password later, use Settings → Devices & services → Pod Home → ⋮ →
 **Reconfigure**. If Pod Point rejects the saved password, Home Assistant asks you to sign in again.
@@ -218,8 +227,11 @@ mode: single
   problem or a Pod Point outage. They recover on the next successful update.
 - **Connectivity is off and Status is Unknown.** Pod Point can't see the charger, for example
   when the charger has lost its network connection. They recover once it reconnects.
-- **Home Assistant asks you to sign in again.** Pod Point rejected the saved password. Enter the
-  current one, or use Reconfigure.
+- **Home Assistant asks you to sign in again.** Pod Point rejected the saved password, or the
+  account has two-step verification and its sign-in has expired. Enter the current password, and
+  the SMS code if asked, or leave it blank to sign in with an emailed link.
+- **"Pod Point wouldn't send the SMS code" or "Pod Point wouldn't send a sign-in link".** Turn on debug logging for Pod Home, try again, and
+  share the log lines from `custom_components.pod_home.config_flow` in an issue.
 - **A boost starts a few minutes late.** The charger picks a boost up at its next check-in, up to
   about 5 minutes after the start. Status shows Pending until it does.
 - **The boost buttons are unavailable.** The cable isn't connected, Pod Point isn't reporting the

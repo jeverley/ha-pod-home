@@ -18,7 +18,7 @@ from typing import TYPE_CHECKING, Any
 from homeassistant.components.lock import LockEntity
 from homeassistant.core import HomeAssistant
 from homeassistant.helpers.entity_platform import AddEntitiesCallback
-from podpoint_mobile_api import PodPointMobileApiError, PodPointMobileError
+from .podpoint_mobile_api import PodPointMobileApiError, PodPointMobileError
 
 from .const import DOMAIN
 from .entity import (

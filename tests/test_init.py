@@ -14,7 +14,7 @@ from pytest_homeassistant_custom_component.common import MockConfigEntry
 
 from custom_components.pod_home.const import CONF_EMAIL, CONF_PASSWORD, DOMAIN
 from custom_components.pod_home.coordinator import PodHomeDataUpdateCoordinator
-from podpoint_mobile_api import PodPointMobileAuthError
+from custom_components.pod_home.podpoint_mobile_api import PodPointMobileAuthError
 from tests._fixtures import PPID, make_stub_api
 
 pytestmark = pytest.mark.asyncio
@@ -245,3 +245,46 @@ async def test_failed_deletion_of_one_store_does_not_stop_the_rest(hass: HomeAss
         await async_remove_entry(hass, entry)
 
     assert failing_first.await_count == 3
+
+
+async def test_setup_moves_sms_sign_in_tokens_into_the_auth_store(hass: HomeAssistant) -> None:
+    from homeassistant.helpers.storage import Store
+
+    from custom_components.pod_home.const import AUTH_STORAGE_VERSION, CONF_TOKENS, auth_store_key
+
+    tokens = {"id_token": "id", "refresh_token": "refresh", "expires_at": "2099-01-01T00:00:00+00:00"}
+    entry = MockConfigEntry(domain=DOMAIN, data={**USER_INPUT, CONF_TOKENS: tokens})
+    entry.add_to_hass(hass)
+
+    with (
+        patch("custom_components.pod_home.PodPointMobileApiClient", return_value=make_stub_api()),
+        patch("custom_components.pod_home.PodPointMobileAuth.import_tokens") as import_tokens,
+    ):
+        assert await hass.config_entries.async_setup(entry.entry_id)
+        await hass.async_block_till_done()
+
+    assert entry.state is ConfigEntryState.LOADED
+    import_tokens.assert_called_once_with(tokens)
+    assert entry.data == USER_INPUT
+    store = Store(hass, AUTH_STORAGE_VERSION, auth_store_key(entry.entry_id))
+    assert await store.async_load() == tokens
+
+
+async def test_setup_without_a_password_skips_the_live_charge_session(
+    hass: HomeAssistant,
+) -> None:
+    from custom_components.pod_home.const import CONF_TOKENS
+
+    tokens = {"id_token": "id", "refresh_token": "refresh", "expires_at": "2099-01-01T00:00:00+00:00"}
+    entry = MockConfigEntry(
+        domain=DOMAIN, data={CONF_EMAIL: USER_INPUT[CONF_EMAIL], CONF_TOKENS: tokens}
+    )
+    entry.add_to_hass(hass)
+    api = make_stub_api()
+
+    with patch("custom_components.pod_home.PodPointMobileApiClient", return_value=api):
+        assert await hass.config_entries.async_setup(entry.entry_id)
+        await hass.async_block_till_done()
+
+    assert entry.state is ConfigEntryState.LOADED
+    api.async_create_api3_session.assert_not_called()
