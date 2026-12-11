@@ -1,1 +1,46 @@
-placeholder
+<!doctype html>
+<html lang="en"><head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Pod Point sign-in check</title>
+<script src="https://www.google.com/recaptcha/api.js?render=explicit&onload=onRc" async defer></script>
+<style>
+  body{font-family:system-ui,sans-serif;max-width:520px;margin:24px auto;padding:0 16px;line-height:1.5}
+  #tok{width:100%;box-sizing:border-box;margin-top:12px;font-family:monospace;font-size:12px}
+  button{margin-top:8px;padding:10px 16px;font-size:16px}
+  .ok{color:#137333}.err{color:#c5221f}
+  code{background:#f1f3f4;padding:1px 4px;border-radius:3px}
+</style></head>
+<body>
+<h2>Pod Point sign-in check</h2>
+<p>Tick the box below and solve the challenge. When it is done, a token
+appears. Copy it and paste it back to Claude.</p>
+<div id="rc" style="margin:16px 0"></div>
+<p id="status">Loading the challenge on <code id="host"></code> ...</p>
+<textarea id="tok" rows="6" readonly placeholder="The token will appear here"></textarea><br>
+<button id="copy" type="button">Copy token</button>
+<script>
+  document.getElementById('host').textContent = location.hostname;
+  function onRc(){
+    grecaptcha.render('rc', {
+      sitekey: '6LcMZR0UAAAAALgPMcgHwga7gY5p8QMg1Hj-bmUv',
+      callback: function(t){
+        document.getElementById('tok').value = t;
+        var s = document.getElementById('status');
+        s.textContent = 'Solved on ' + location.hostname + '. Copy the token below.';
+        s.className = 'ok';
+      },
+      'error-callback': function(){
+        var s = document.getElementById('status');
+        s.textContent = 'reCAPTCHA error on ' + location.hostname + ' (the key may not allow this domain).';
+        s.className = 'err';
+      }
+    });
+    document.getElementById('status').textContent = 'Ready. Tick the box above.';
+  }
+  document.getElementById('copy').onclick = function(){
+    var t = document.getElementById('tok');
+    t.select(); if (navigator.clipboard) navigator.clipboard.writeText(t.value);
+  };
+</script>
+</body></html>
