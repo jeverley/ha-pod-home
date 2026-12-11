@@ -6,7 +6,7 @@ import asyncio
 from collections.abc import Callable
 from datetime import UTC, datetime, timedelta
 from typing import Any
-from urllib.parse import parse_qs, urlsplit
+from urllib.parse import parse_qs, urljoin, urlsplit
 
 import aiohttp
 
@@ -195,9 +195,7 @@ class PodPointMobileAuth:
         Raises PodPointMobileMfaRequiredError if the account also needs an SMS code, and
         PodPointMobileAuthError if the link has no sign-in code or Firebase rejects it.
         """
-        oob_code = email_link_code(link)
-        if oob_code is None:
-            raise PodPointMobileAuthError("The link has no sign-in code")
+        oob_code = email_link_code(link) or await self._async_follow_link_redirects(link)
         status, body = await self._async_post_firebase(
             FIREBASE_EMAIL_LINK_SIGN_IN_URL,
             {"email": self._email, "oobCode": oob_code},
@@ -215,6 +213,33 @@ class PodPointMobileAuth:
                     f"Firebase email link sign-in returned an unexpected body: {exc}"
                 ) from exc
         self._notify_token_change()
+
+    async def _async_follow_link_redirects(self, link: str) -> str:
+        """The sign-in code in a link that redirects to the real sign-in link."""
+        hosts: list[str] = []
+        for _ in range(_MAX_LINK_REDIRECTS):
+            if urlsplit(link).scheme != "https":
+                break
+            try:
+                async with self._session.get(
+                    link.strip(),
+                    allow_redirects=False,
+                    timeout=aiohttp.ClientTimeout(total=REQUEST_TIMEOUT_SECONDS),
+                ) as resp:
+                    location = resp.headers.get("Location")
+            except (aiohttp.ClientError, TimeoutError) as exc:
+                raise PodPointMobileConnectionError(
+                    f"Following the sign-in link failed: {str(exc) or type(exc).__name__}"
+                ) from exc
+            if not location:
+                break
+            link = urljoin(link, location)
+            hosts.append(urlsplit(link).hostname or "?")
+            if oob_code := email_link_code(link):
+                return oob_code
+        raise PodPointMobileAuthError(
+            f"The link has no sign-in code (redirects via: {', '.join(hosts) or 'none'})"
+        )
 
     async def async_start_sms_sign_in(
         self,
@@ -348,6 +373,10 @@ async def _read_json(resp: aiohttp.ClientResponse) -> Any:
         return await resp.json(content_type=None)
     except (aiohttp.ContentTypeError, ValueError):
         return None
+
+
+# Redirect hops followed from a sign-in link to find its code.
+_MAX_LINK_REDIRECTS = 5
 
 
 def email_link_code(link: str) -> str | None:
