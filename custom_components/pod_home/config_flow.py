@@ -17,6 +17,7 @@ from podpoint_mobile_api import (
     PodPointMobileAuth,
     PodPointMobileAuthError,
     PodPointMobileConnectionError,
+    PodPointMobileMfaRequiredError,
 )
 
 from .const import CONF_EMAIL, CONF_PASSWORD, DOMAIN
@@ -55,6 +56,9 @@ class PodHomeConfigFlow(ConfigFlow, domain=DOMAIN):
         auth = PodPointMobileAuth(async_get_clientsession(self.hass), email, password)
         try:
             await auth.async_get_id_token()
+        except PodPointMobileMfaRequiredError:
+            _LOGGER.debug("Sign-in check needs two-step verification")
+            return "mfa_not_supported"
         except PodPointMobileConnectionError as exc:
             _LOGGER.debug("Couldn't reach Pod Point during sign-in check: %s", exc)
             return "cannot_connect"

@@ -25,6 +25,7 @@ from custom_components.pod_home.const import (
 from podpoint_mobile_api import (
     PodPointMobileAuthError,
     PodPointMobileConnectionError,
+    PodPointMobileMfaRequiredError,
 )
 
 pytestmark = pytest.mark.asyncio
@@ -72,6 +73,7 @@ async def test_user_flow_success_creates_entry(hass: HomeAssistant) -> None:
     [
         (PodPointMobileAuthError("bad credentials"), "invalid_auth"),
         (PodPointMobileConnectionError("timed out"), "cannot_connect"),
+        (PodPointMobileMfaRequiredError("second factor"), "mfa_not_supported"),
     ],
 )
 async def test_user_flow_sign_in_error_shows_error(
@@ -160,6 +162,7 @@ async def test_reauth_flow_success_updates_password(hass: HomeAssistant) -> None
     [
         (PodPointMobileAuthError("bad credentials"), "invalid_auth"),
         (PodPointMobileConnectionError("timed out"), "cannot_connect"),
+        (PodPointMobileMfaRequiredError("second factor"), "mfa_not_supported"),
     ],
 )
 async def test_reauth_flow_sign_in_error_shows_error(
@@ -296,6 +299,7 @@ async def test_reconfigure_flow_rejects_email_of_another_entry(
     [
         (PodPointMobileAuthError("bad credentials"), "invalid_auth"),
         (PodPointMobileConnectionError("timed out"), "cannot_connect"),
+        (PodPointMobileMfaRequiredError("second factor"), "mfa_not_supported"),
     ],
 )
 async def test_reconfigure_flow_sign_in_error_shows_error(
