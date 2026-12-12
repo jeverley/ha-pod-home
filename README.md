@@ -11,6 +11,9 @@ official **Pod Home** app.
 
 - Home Assistant 2026.10 or later.
 - The email and password you use to sign in to the Pod Home app.
+- Two-step verification (an SMS code at sign-in) turned off for that account. Pod Point accepts
+  the SMS step only from its own app, so an account that uses it can't sign in here. See
+  [Two-step verification](#two-step-verification).
 - At least one Pod Point charger on that account.
 
 ## Supported devices
@@ -41,6 +44,18 @@ and password.
 
 To change the email or password later, use Settings → Devices & services → Pod Home → ⋮ →
 **Reconfigure**. If Pod Point rejects the saved password, Home Assistant asks you to sign in again.
+
+### Two-step verification
+
+Pod Point accounts can have two-step verification turned on, and the Pod Home app has no setting
+to turn it off. To turn it off:
+
+1. Install the original **Pod Point** app (not Pod Home) and sign in.
+2. In its settings, turn off two-step verification.
+3. Add or reconfigure the integration with your email and password.
+
+The Pod Home app keeps signing you in with an emailed link. If your account has never had a
+password, the original app may ask you to set one first (unconfirmed).
 
 ## Features
 
@@ -220,6 +235,8 @@ mode: single
   when the charger has lost its network connection. They recover once it reconnects.
 - **Home Assistant asks you to sign in again.** Pod Point rejected the saved password. Enter the
   current one, or use Reconfigure.
+- **Sign-in says the account uses two-step verification, or fails straight away with a correct
+  password.** Turn off [two-step verification](#two-step-verification), then try again.
 - **A boost starts a few minutes late.** The charger picks a boost up at its next check-in, up to
   about 5 minutes after the start. Status shows Pending until it does.
 - **The boost buttons are unavailable.** The cable isn't connected, Pod Point isn't reporting the

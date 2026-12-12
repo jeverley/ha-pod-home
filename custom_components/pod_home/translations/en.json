@@ -138,7 +138,8 @@
     },
     "error": {
       "cannot_connect": "Couldn't reach Pod Point. Check your connection and try again.",
-      "invalid_auth": "Sign-in failed. Check your email and password."
+      "invalid_auth": "Sign-in failed. Check your email and password. If the Pod Home app signs you in with an emailed link or an SMS code instead of a password, turn off two-step verification in the original Pod Point app, then try again.",
+      "mfa_not_supported": "This account uses two-step verification, which this integration can't complete. Turn off two-step verification in the original Pod Point app, then try again."
     },
     "abort": {
       "already_configured": "This Pod Home account is already configured.",
