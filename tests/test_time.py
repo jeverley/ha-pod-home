@@ -1,4 +1,4 @@
-"""Time entity tests, using pytest-homeassistant-custom-component's real `hass` fixture and the
+"""Time entity tests, using pytest-homeassistant's real `hass` fixture and the
 shared factories in tests/_fixtures.py. PodHomeBoostDurationTime's async_write_ha_state() calls
 are neutralized (the entity is constructed directly, not through a real platform add, so it has
 no entity_id for HA to write state against) - these tests exercise the entity's own value/reset
@@ -158,7 +158,7 @@ async def test_ready_by_set_value_reports_a_connection_failure(hass: HomeAssista
 
 async def test_boost_duration_restores_its_last_value(hass: HomeAssistant) -> None:
     from homeassistant.core import State
-    from pytest_homeassistant_custom_component.common import mock_restore_cache
+    from pytest_homeassistant.common import mock_restore_cache
 
     mock_restore_cache(hass, [State("time.driveway_boost_duration", "01:30:00")])
     coordinator = make_coordinator(hass, {PPID: make_charger()})

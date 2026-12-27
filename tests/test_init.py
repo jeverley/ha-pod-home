@@ -10,7 +10,7 @@ import pytest
 from homeassistant.config_entries import ConfigEntryState
 from homeassistant.core import HomeAssistant
 from homeassistant.helpers import entity_registry as er
-from pytest_homeassistant_custom_component.common import MockConfigEntry
+from pytest_homeassistant.common import MockConfigEntry
 
 from custom_components.pod_home.const import CONF_EMAIL, CONF_PASSWORD, DOMAIN
 from custom_components.pod_home.coordinator import PodHomeDataUpdateCoordinator
@@ -111,7 +111,7 @@ async def test_auth_token_saver_coalesces_and_saves_after_the_delay(hass: HomeAs
 
     from homeassistant.helpers.storage import Store
     from homeassistant.util import dt as dt_util
-    from pytest_homeassistant_custom_component.common import async_fire_time_changed
+    from pytest_homeassistant.common import async_fire_time_changed
 
     from custom_components.pod_home import AUTH_SAVE_DELAY, _AuthTokenSaver
 
@@ -132,7 +132,7 @@ async def test_auth_token_saver_skips_a_save_after_the_password_changed(hass: Ho
 
     from homeassistant.helpers.storage import Store
     from homeassistant.util import dt as dt_util
-    from pytest_homeassistant_custom_component.common import async_fire_time_changed
+    from pytest_homeassistant.common import async_fire_time_changed
 
     from custom_components.pod_home import AUTH_SAVE_DELAY, _AuthTokenSaver
 
@@ -175,7 +175,7 @@ async def test_removing_the_entry_deletes_its_saved_data(hass: HomeAssistant) ->
 
     from homeassistant.helpers.storage import Store
     from homeassistant.util import dt as dt_util
-    from pytest_homeassistant_custom_component.common import async_fire_time_changed
+    from pytest_homeassistant.common import async_fire_time_changed
 
     from custom_components.pod_home.const import (
         AUTH_STORAGE_VERSION,

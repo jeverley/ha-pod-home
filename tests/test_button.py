@@ -1,4 +1,4 @@
-"""Button entity tests, using pytest-homeassistant-custom-component's real `hass` fixture and the
+"""Button entity tests, using pytest-homeassistant's real `hass` fixture and the
 shared factories in tests/_fixtures.py. PodHomeBoostDurationButton.async_press() is the only
 entity here that touches `self.hass` (via _read_boost_duration's entity-registry lookup) - since
 these entities are constructed directly rather than added through a real platform, `entity.hass`

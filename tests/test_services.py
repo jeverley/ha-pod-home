@@ -263,7 +263,7 @@ async def test_unknown_device_is_rejected(hass: HomeAssistant) -> None:
 
 
 async def test_device_of_another_integration_is_rejected(hass: HomeAssistant) -> None:
-    from pytest_homeassistant_custom_component.common import MockConfigEntry
+    from pytest_homeassistant.common import MockConfigEntry
 
     await _setup(hass)
     other = MockConfigEntry(domain="other_domain")

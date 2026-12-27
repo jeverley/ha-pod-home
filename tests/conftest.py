@@ -9,6 +9,6 @@ import pytest
 @pytest.fixture(autouse=True)
 def auto_enable_custom_integrations(enable_custom_integrations):
     """HA's test harness excludes custom_components from component discovery by default -
-    this fixture (from pytest-homeassistant-custom-component) turns that back on so the `hass`
+    this fixture (from pytest-homeassistant) turns that back on so the `hass`
     fixture can actually find and set up the pod_home domain."""
     yield

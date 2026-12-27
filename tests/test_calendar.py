@@ -1,4 +1,4 @@
-"""Calendar entity tests, using pytest-homeassistant-custom-component's real `hass` fixture and
+"""Calendar entity tests, using pytest-homeassistant's real `hass` fixture and
 the shared factories in tests/_fixtures.py. The event-expansion logic itself is already covered
 offline (tests/test_helpers.py) - these focus on PodHomeScheduleCalendar's own mode-branching and
 current-or-next `event` selection.

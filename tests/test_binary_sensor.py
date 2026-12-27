@@ -1,4 +1,4 @@
-"""Binary sensor entity tests, using pytest-homeassistant-custom-component's real `hass` fixture
+"""Binary sensor entity tests, using pytest-homeassistant's real `hass` fixture
 and the shared factories in tests/_fixtures.py."""
 from __future__ import annotations
 

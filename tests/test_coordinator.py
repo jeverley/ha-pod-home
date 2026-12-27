@@ -1,4 +1,4 @@
-"""Coordinator tests, using pytest-homeassistant-custom-component's real `hass` fixture (see
+"""Coordinator tests, using pytest-homeassistant's real `hass` fixture (see
 tests/conftest.py). Exercises `_async_fetch_data`/`_async_update_data` directly against a fully
 mocked `PodPointMobileApiClient` (`create_autospec`, so a renamed/removed client method fails loudly
 here rather than silently mocking a typo) with realistic response shapes - focused on the
@@ -19,7 +19,7 @@ from homeassistant.exceptions import ConfigEntryAuthFailed
 from homeassistant.helpers import device_registry as dr
 from homeassistant.helpers.update_coordinator import UpdateFailed
 from homeassistant.util import dt as dt_util
-from pytest_homeassistant_custom_component.common import MockConfigEntry
+from pytest_homeassistant.common import MockConfigEntry
 
 from custom_components.pod_home.const import CHARGING_STATE_CHARGING, DOMAIN
 from custom_components.pod_home.coordinator import (

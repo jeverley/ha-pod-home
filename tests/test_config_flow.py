@@ -1,4 +1,4 @@
-"""Config flow tests, using pytest-homeassistant-custom-component's real `hass` fixture (see
+"""Config flow tests, using pytest-homeassistant's real `hass` fixture (see
 tests/conftest.py for how the plugin is registered for the whole tests/ tree).
 
 `custom_components.pod_home.async_setup_entry` is patched to a no-op success in every test here -
@@ -13,7 +13,7 @@ import pytest
 from homeassistant import config_entries, data_entry_flow
 from homeassistant.core import HomeAssistant
 from homeassistant.helpers.storage import Store
-from pytest_homeassistant_custom_component.common import MockConfigEntry
+from pytest_homeassistant.common import MockConfigEntry
 
 from custom_components.pod_home.const import (
     AUTH_STORAGE_VERSION,

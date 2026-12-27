@@ -7,7 +7,7 @@ from unittest.mock import create_autospec
 from zoneinfo import ZoneInfo
 
 from homeassistant.core import HomeAssistant
-from pytest_homeassistant_custom_component.common import MockConfigEntry
+from pytest_homeassistant.common import MockConfigEntry
 
 from custom_components.pod_home.const import DOMAIN, SMART_SCHEDULE_TYPE_CHARGING
 from custom_components.pod_home.coordinator import (

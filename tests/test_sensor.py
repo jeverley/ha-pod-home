@@ -1,4 +1,4 @@
-"""Sensor entity tests, using pytest-homeassistant-custom-component's real `hass` fixture and
+"""Sensor entity tests, using pytest-homeassistant's real `hass` fixture and
 the shared dataclass factories in tests/_fixtures.py. Focuses on entities with genuine logic
 (derived values, conditional attributes, unit/currency handling) - a sensor that's a pure
 passthrough of one charger/vehicle field gets one assertion, not exhaustive coverage.
@@ -11,6 +11,7 @@ from zoneinfo import ZoneInfo
 import pytest
 from freezegun import freeze_time
 from homeassistant.core import HomeAssistant
+from homeassistant.helpers.typing import Undefined
 
 import custom_components.pod_home.sensor as sensor
 from tests._fixtures import (
@@ -277,7 +278,7 @@ async def test_device_info_leaves_sw_version_to_coordinator(hass: HomeAssistant)
     stored version whenever firmware hasn't been fetched yet."""
     coordinator = make_coordinator(hass, {PPID: make_charger(firmware=make_firmware())})
     entity = sensor.PodHomeStatusSensor(coordinator, PPID)
-    assert "sw_version" not in entity.device_info
+    assert entity.device_info.sw_version is Undefined
 
 
 # --- entities with nothing to report ---

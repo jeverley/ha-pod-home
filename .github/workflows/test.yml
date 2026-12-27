@@ -5,7 +5,7 @@ on:
     branches: [master]
   pull_request:
   schedule:
-    - cron: "0 0 * * 0"
+    - cron: "0 0 * * *"
   workflow_dispatch:
 
 jobs:
@@ -30,6 +30,7 @@ jobs:
         with:
           python-version: "3.14"
       - run: pip install -r requirements_test.txt
+      - run: python .github/scripts/check_ha_version.py
       # python -m pytest, not bare `pytest` - only the former puts the repo root (and so
       # custom_components/) on sys.path. One unified session - see tests/conftest.py.
       - run: python -m pytest tests/ -v
@@ -42,7 +43,8 @@ jobs:
         with:
           python-version: "3.14"
       # requirements_test.txt pulls in homeassistant itself (via
-      # pytest-homeassistant-custom-component), needed to resolve homeassistant.* imports; mypy
+      # pytest-homeassistant), needed to resolve homeassistant.* imports; mypy
       # is already listed there too.
       - run: pip install -r requirements_test.txt
+      - run: python .github/scripts/check_ha_version.py
       - run: python -m mypy --strict custom_components/pod_home/

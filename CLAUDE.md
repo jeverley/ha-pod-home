@@ -167,7 +167,7 @@ runners) - not necessarily any given local machine. Layered checks, cheapest fir
   `podpoint_mobile_api` only, not the coordinator, entities, or config flow.
 - `tests/test_helpers.py` exercises `helpers.py`'s pure functions with hand-built fixture data
   (`tests/_fixtures.py`) - no API or coordinator involved.
-- `python -m pytest tests/` — the full suite, one unified `pytest-homeassistant-custom-component`
+- `python -m pytest tests/` — the full suite, one unified `pytest-homeassistant`
   session (`pip install -r requirements_test.txt` first; dev/test-only, never in
   `manifest.json`). Always use `python -m pytest tests/`, not bare `pytest` — only `-m` puts the
   repo root on `sys.path`. An entity constructed directly for a test (not through a real
